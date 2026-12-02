@@ -1,0 +1,418 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ECOCLUSTER // 3D PARETO SURFACE EXPLORER</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link
+        href="https://fonts.googleapis.com/css2?family=Inter:wght@400;700;800&family=JetBrains+Mono:wght@400;600;700&display=swap"
+        rel="stylesheet">
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+    <style>
+        :root {
+            --bg-paper: #F6F5F0;
+            --bg-surface: #FFFFFF;
+            --ink: #0E0E10;
+            --ink-muted: #5A5A62;
+            --swiss-red: #FF2A00;
+            --eco-green: #008F5D;
+            --water-blue: #0057FF;
+            --border: 1.5px solid #0E0E10;
+            --border-heavy: 2px solid #0E0E10;
+            --shadow-hard: 4px 4px 0px #0E0E10;
+            --font-sans: 'Inter', sans-serif;
+            --font-mono: 'JetBrains Mono', monospace;
+        }
+
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+
+        body {
+            background: var(--bg-paper);
+            color: var(--ink);
+            font-family: var(--font-sans);
+            padding: 24px;
+            -webkit-font-smoothing: antialiased;
+        }
+
+        .shell {
+            max-width: 1440px;
+            margin: 0 auto;
+            border: var(--border-heavy);
+            background: var(--bg-surface);
+            box-shadow: var(--shadow-hard);
+        }
+
+        .masthead {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 16px 24px;
+            border-bottom: var(--border-heavy);
+            background: var(--bg-surface);
+        }
+
+        .title-group .kicker {
+            font-family: var(--font-mono);
+            font-size: 11px;
+            font-weight: 700;
+            color: var(--ink-muted);
+            letter-spacing: 0.08em;
+        }
+
+        .title-group h1 {
+            font-size: 24px;
+            font-weight: 800;
+            text-transform: uppercase;
+            letter-spacing: -0.02em;
+        }
+
+        .nav-btn {
+            font-family: var(--font-mono);
+            font-size: 12px;
+            font-weight: 700;
+            text-decoration: none;
+            color: var(--ink);
+            border: var(--border);
+            padding: 8px 14px;
+            background: var(--bg-paper);
+            box-shadow: 2px 2px 0px var(--ink);
+        }
+
+        .explorer-grid {
+            display: grid;
+            grid-template-columns: 340px 1fr;
+            min-height: 640px;
+        }
+
+        .sidebar {
+            padding: 24px;
+            border-right: var(--border-heavy);
+            background: var(--bg-paper);
+            display: flex;
+            flex-direction: column;
+            gap: 20px;
+        }
+
+        .card {
+            border: var(--border);
+            background: var(--bg-surface);
+            padding: 16px;
+            box-shadow: 3px 3px 0px var(--ink);
+        }
+
+        .card-title {
+            font-family: var(--font-mono);
+            font-size: 11px;
+            font-weight: 700;
+            text-transform: uppercase;
+            border-bottom: var(--border);
+            padding-bottom: 8px;
+            margin-bottom: 12px;
+        }
+
+        .slider-row {
+            margin-bottom: 14px;
+        }
+
+        .slider-row:last-child {
+            margin-bottom: 0;
+        }
+
+        .slider-meta {
+            display: flex;
+            justify-content: space-between;
+            font-family: var(--font-mono);
+            font-size: 11px;
+            font-weight: 600;
+            margin-bottom: 4px;
+        }
+
+        input[type="range"] {
+            width: 100%;
+            accent-color: var(--swiss-red);
+            cursor: pointer;
+        }
+
+        .viewport-container {
+            position: relative;
+            background: #FFFFFF;
+            overflow: hidden;
+        }
+
+        #webgl-canvas {
+            width: 100%;
+            height: 100%;
+            display: block;
+        }
+
+        .overlay-legend {
+            position: absolute;
+            bottom: 20px;
+            left: 20px;
+            background: rgba(255, 255, 255, 0.95);
+            border: var(--border);
+            padding: 12px 16px;
+            font-family: var(--font-mono);
+            font-size: 11px;
+            box-shadow: 3px 3px 0px var(--ink);
+            pointer-events: none;
+        }
+
+        .legend-item {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            margin-bottom: 4px;
+        }
+
+        .legend-item:last-child {
+            margin-bottom: 0;
+        }
+
+        .swatch {
+            width: 10px;
+            height: 10px;
+            border: 1px solid var(--ink);
+        }
+
+        .hud-stats {
+            font-family: var(--font-mono);
+            font-size: 12px;
+            line-height: 1.6;
+        }
+
+        .hud-val {
+            font-weight: 700;
+            color: var(--swiss-red);
+        }
+    </style>
+</head>
+
+<body>
+
+    <div class="shell">
+        <header class="masthead">
+            <div class="title-group">
+                <div class="kicker">SYS.02 // MULTI-OBJECTIVE OPTIMIZATION</div>
+                <h1>3D PARETO SURFACE &amp; TRADE-OFF EXPLORER</h1>
+            </div>
+            <a href="/dashboard" class="nav-btn">&larr; BACK TO DASHBOARD</a>
+        </header>
+
+        <div class="explorer-grid">
+            <aside class="sidebar">
+                <div class="card">
+                    <div class="card-title">PARETO WEIGHT CONTROLS</div>
+
+                    <div class="slider-row">
+                        <div class="slider-meta">
+                            <span>CARBON WEIGHT (w_carbon)</span>
+                            <span id="txt-wc">1.50</span>
+                        </div>
+                        <input type="range" id="slider-wc" min="0.0" max="4.0" step="0.1" value="1.5"
+                            oninput="updateWeights()" />
+                    </div>
+
+                    <div class="slider-row">
+                        <div class="slider-meta">
+                            <span>WATER WEIGHT (w_water)</span>
+                            <span id="txt-ww">0.05</span>
+                        </div>
+                        <input type="range" id="slider-ww" min="0.0" max="0.3" step="0.01" value="0.05"
+                            oninput="updateWeights()" />
+                    </div>
+
+                    <div class="slider-row">
+                        <div class="slider-meta">
+                            <span>COST WEIGHT (w_cost)</span>
+                            <span id="txt-wcost">0.20</span>
+                        </div>
+                        <input type="range" id="slider-wcost" min="0.0" max="1.0" step="0.05" value="0.20"
+                            oninput="updateWeights()" />
+                    </div>
+                </div>
+
+                <div class="card">
+                    <div class="card-title">OPTIMAL TRADE-OFF SELECTION</div>
+                    <div class="hud-stats">
+                        <div>SELECTED NODE: <span class="hud-val" id="hud-region">STOCKHOLM</span></div>
+                        <div>EST. CARBON: <span class="hud-val" id="hud-carbon">18.4 kg</span></div>
+                        <div>EST. WATER: <span class="hud-val" id="hud-water">24.1 L</span></div>
+                        <div>EST. COST: <span class="hud-val" id="hud-cost">$6.20</span></div>
+                        <div>OPTIMAL TIME: <span class="hud-val" id="hud-time">HR 08 &rarr; 12</span></div>
+                    </div>
+                </div>
+
+                <div class="card">
+                    <div class="card-title">3D VIEW CONTROLS</div>
+                    <div
+                        style="font-family: var(--font-mono); font-size: 11px; color: var(--ink-muted); line-height: 1.5;">
+                        • Left-click + Drag to rotate space<br>
+                        • Scroll to Zoom in / out<br>
+                        • Right-click + Drag to pan
+                    </div>
+                </div>
+            </aside>
+
+            <main class="viewport-container">
+                <div id="webgl-canvas"></div>
+
+                <div class="overlay-legend">
+                    <div class="legend-item">
+                        <div class="swatch" style="background: #e63946;"></div> X-AXIS: Carbon (kg CO2)
+                    </div>
+                    <div class="legend-item">
+                        <div class="swatch" style="background: #0057FF;"></div> Y-AXIS: Water Evaporation (Liters)
+                    </div>
+                    <div class="legend-item">
+                        <div class="swatch" style="background: #008F5D;"></div> Z-AXIS: Financial Cost (USD)
+                    </div>
+                    <div class="legend-item" style="margin-top: 6px;">
+                        <div class="swatch" style="background: #FFD166; border-radius: 50%;"></div> NON-DOMINATED PARETO
+                        POINT
+                    </div>
+                </div>
+            </main>
+        </div>
+    </div>
+
+    <script>
+        let scene, camera, renderer, controls;
+        let pointsGroup, surfaceMesh;
+
+        const CANDIDATES = [
+            { region: "rajasthan", start: 2, carbon: 8.5, water: 820.0, cost: 2.4, color: 0xF4A261 },
+            { region: "rajasthan", start: 6, carbon: 12.0, water: 940.0, cost: 2.8, color: 0xF4A261 },
+            { region: "mumbai", start: 0, carbon: 78.0, water: 120.0, cost: 6.8, color: 0xE63946 },
+            { region: "mumbai", start: 4, carbon: 65.0, water: 140.0, cost: 6.2, color: 0xE63946 },
+            { region: "oregon", start: 8, carbon: 18.0, water: 85.0, cost: 3.8, color: 0x457B9D },
+            { region: "stockholm", start: 8, carbon: 6.2, water: 15.0, cost: 3.1, color: 0x008F5D },
+            { region: "stockholm", start: 12, carbon: 7.5, water: 18.0, cost: 3.2, color: 0x008F5D }
+        ];
+
+        function initThree() {
+            const container = document.getElementById("webgl-canvas");
+            const width = container.clientWidth;
+            const height = container.clientHeight || 640;
+
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0xFDFDFD);
+
+            camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 1000);
+            camera.position.set(60, 45, 60);
+
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(width, height);
+            renderer.setPixelRatio(window.devicePixelRatio);
+            container.appendChild(renderer.domElement);
+
+            controls = new THREE.OrbitControls(camera, renderer.domElement);
+            controls.enableDamping = true;
+            controls.dampingFactor = 0.05;
+
+            // Grid & Axes
+            const gridHelper = new THREE.GridHelper(50, 20, 0x0E0E10, 0xE0E0E0);
+            scene.add(gridHelper);
+
+            const axesHelper = new THREE.AxesHelper(30);
+            scene.add(axesHelper);
+
+            // Ambient and Directional Light
+            scene.add(new THREE.AmbientLight(0xffffff, 0.8));
+            const dirLight = new THREE.DirectionalLight(0xffffff, 0.5);
+            dirLight.position.set(30, 50, 30);
+            scene.add(dirLight);
+
+            pointsGroup = new THREE.Group();
+            scene.add(pointsGroup);
+
+            renderPoints();
+            animate();
+
+            window.addEventListener("resize", onWindowResize);
+        }
+
+        function renderPoints() {
+            while (pointsGroup.children.length > 0) {
+                pointsGroup.remove(pointsGroup.children[0]);
+            }
+
+            CANDIDATES.forEach((c) => {
+                const geometry = new THREE.SphereGeometry(1.2, 16, 16);
+                const material = new THREE.MeshStandardMaterial({
+                    color: c.color,
+                    roughness: 0.3,
+                    metalness: 0.2
+                });
+                const sphere = new THREE.Mesh(geometry, material);
+
+                // Normalized coordinates: Carbon (X), Water (Y), Cost (Z)
+                const posX = (c.carbon / 80) * 35 - 15;
+                const posY = (c.water / 1000) * 35 + 2;
+                const posZ = (c.cost / 7) * 35 - 15;
+                sphere.position.set(posX, posY, posZ);
+
+                pointsGroup.add(sphere);
+            });
+        }
+
+        function updateWeights() {
+            const wc = parseFloat(document.getElementById("slider-wc").value);
+            const ww = parseFloat(document.getElementById("slider-ww").value);
+            const wcost = parseFloat(document.getElementById("slider-wcost").value);
+
+            document.getElementById("txt-wc").textContent = wc.toFixed(2);
+            document.getElementById("txt-ww").textContent = ww.toFixed(2);
+            document.getElementById("txt-wcost").textContent = wcost.toFixed(2);
+
+            // Compute lowest penalty candidate dynamically
+            let best = null;
+            let minScore = Infinity;
+
+            CANDIDATES.forEach(c => {
+                const wsi = c.region === "rajasthan" ? 5.0 : (c.region === "mumbai" ? 2.5 : 1.0);
+                const score = (c.carbon * wc) + (c.water * wsi * ww) + (c.cost * wcost);
+                if (score < minScore) {
+                    minScore = score;
+                    best = c;
+                }
+            });
+
+            if (best) {
+                document.getElementById("hud-region").textContent = best.region.toUpperCase();
+                document.getElementById("hud-carbon").textContent = `${best.carbon.toFixed(1)} kg`;
+                document.getElementById("hud-water").textContent = `${best.water.toFixed(1)} L`;
+                document.getElementById("hud-cost").textContent = `$${best.cost.toFixed(2)}`;
+                document.getElementById("hud-time").textContent = `HR ${best.start} → ${best.start + 4}`;
+            }
+        }
+
+        function onWindowResize() {
+            const container = document.getElementById("webgl-canvas");
+            camera.aspect = container.clientWidth / container.clientHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(container.clientWidth, container.clientHeight);
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            controls.update();
+            renderer.render(scene, camera);
+        }
+
+        window.addEventListener("DOMContentLoaded", () => {
+            initThree();
+            updateWeights();
+        });
+    </script>
+</body>
+
+</html>

@@ -124,3 +124,10 @@ def simulate_batch(request: BenchmarkRequest):
     )
     policies = ["greedy", "carbon_only", "water_only", "pareto"]
     return [sim.run_simulation(request.jobs, policy=p) for p in policies]
+    
+@app.get("/explorer", include_in_schema=False)
+def serve_explorer():
+    explorer_file = STATIC_DIR / "explorer.html"
+    if not explorer_file.exists():
+        raise HTTPException(status_code=404, detail="src/static/explorer.html not found")
+    return FileResponse(explorer_file)
