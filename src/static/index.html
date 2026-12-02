@@ -307,6 +307,11 @@
       cursor: pointer;
     }
 
+    button:disabled {
+      opacity: 0.65;
+      cursor: not-allowed;
+    }
+
     /* RESULTS AREA */
     .results-canvas {
       padding: 24px;
@@ -457,6 +462,21 @@
         grid-template-columns: 1fr;
       }
 
+      .masthead-cell,
+      .region-card {
+        border-right: none;
+        border-bottom: var(--border);
+      }
+
+      .masthead-cell:last-child,
+      .region-card:last-child {
+        border-bottom: none;
+      }
+
+      .hero-right {
+        grid-template-columns: repeat(2, 1fr);
+      }
+
       .control-panel {
         border-right: none;
         border-bottom: var(--border-heavy);
@@ -485,8 +505,8 @@
       <div class="masthead-cell">
         <div class="kicker">THERMODYNAMIC ENGINE</div>
         <div style="font-family: var(--font-mono); font-size: 13px; font-weight: 600;">
-          STULL WET-BULB ($T_{wb}$)<br />
-          NON-LINEAR $WUE_{\text{site}}$ &amp; $PUE$
+          STULL WET-BULB (T<sub>wb</sub>)<br />
+          NON-LINEAR WUE<sub>site</sub> &amp; PUE
         </div>
         <div class="kicker" style="margin-top: 8px;">4 ACTIVE DATA CENTER NODES</div>
       </div>
@@ -563,7 +583,7 @@
             </div>
             <div class="control-row">
               <div class="control-label"><span>ARRIVAL (HR)</span></div>
-              <input type="number" id="job-arrival" value="0" min="0" max="48" />
+              <input type="number" id="job-arrival" value="0" min="0" max="72" />
             </div>
             <div class="control-row">
               <div class="control-label"><span>DURATION (HRS)</span></div>
@@ -571,7 +591,7 @@
             </div>
             <div class="control-row">
               <div class="control-label"><span>DEADLINE (HR)</span></div>
-              <input type="number" id="job-deadline" value="14" min="2" max="72" />
+              <input type="number" id="job-deadline" value="14" min="2" max="96" />
             </div>
           </div>
 
@@ -582,7 +602,8 @@
         </div>
 
         <button class="btn-primary" onclick="evaluateSingleJob()">EXECUTE PARETO EVALUATION</button>
-        <button class="btn-secondary" onclick="runBatchBenchmark()">RUN 25-JOB CLUSTER QUEUE SIMULATION</button>
+        <button class="btn-secondary" id="btn-batch" onclick="runBatchBenchmark()">RUN 25-JOB CLUSTER QUEUE
+          SIMULATION</button>
       </aside>
 
       <!-- RIGHT WORKSPACE: PARETO DECISION & POLICY COMPARISON -->
@@ -678,64 +699,133 @@
 
   <script>
     const REGIONS = ["mumbai", "rajasthan", "stockholm", "oregon"];
+    let activeTargetRegion = null;
+    let clockRequestSeq = 0;
+    let evalRequestSeq = 0;
+    let syncDebounceTimer = null;
+    let clockDebounceTimer = null;
 
-    async function updateEnvironmentClock(hour) {
-      const clockHour = (14 + parseInt(hour)) % 24;
+    function formatDelta(paretoVal, greedyVal) {
+      if (greedyVal <= 0) return { text: "0.0% vs Greedy", cls: "stat-delta" };
+      const pct = ((paretoVal - greedyVal) / greedyVal) * 100;
+      const sign = pct > 0 ? "+" : "";
+      const cls = pct <= 0 ? "stat-delta delta-good" : "stat-delta delta-warn";
+      return { text: `${sign}${pct.toFixed(1)}% vs Greedy`, cls };
+    }
+
+    function updateEnvironmentClock(hour, immediate = false) {
+      const parsedHour = Number.parseInt(hour, 10) || 0;
+      const clockHour = (14 + parsedHour) % 24;
       const formattedClock = String(clockHour).padStart(2, "0") + ":00";
-      document.getElementById("clock-display").textContent = `HR ${String(hour).padStart(2, "0")} (${formattedClock})`;
-      document.getElementById("telemetry-timestamp").textContent = `SNAPSHOT: HOUR ${hour}`;
 
-      const container = document.getElementById("telemetry-grid");
-      const cardsHtml = [];
+      // Update clock labels immediately while dragging
+      document.getElementById("clock-display").textContent =
+        `HR ${String(parsedHour).padStart(2, "0")} (${formattedClock})`;
+      document.getElementById("telemetry-timestamp").textContent =
+        `SNAPSHOT: HOUR ${parsedHour}`;
 
-      for (const region of REGIONS) {
-        const res = await fetch(`/telemetry/environment?region=${region}&hour=${hour}`);
-        const data = await res.json();
+      // Sync arrival and shift deadline to preserve current SLA slack
+      const arrivalInput = document.getElementById("job-arrival");
+      const durationInput = document.getElementById("job-duration");
+      const deadlineInput = document.getElementById("job-deadline");
 
-        cardsHtml.push(`
-        <div class="region-card" id="card-${region}">
-          <div class="region-header">
-            <span class="region-name">${region}</span>
-            <span class="wsi-tag">WSI ${data.water_stress_multiplier.toFixed(1)}x</span>
-          </div>
-          <div class="metric-grid">
-            <div class="metric-box">
-              <div class="label">WET-BULB (Twb)</div>
-              <div class="val">${data.wet_bulb_temp_c.toFixed(1)}°C</div>
+      const oldArrival = Number.parseInt(arrivalInput.value, 10) || 0;
+      const duration = Number.parseInt(durationInput.value, 10) || 4;
+      const oldDeadline = Number.parseInt(deadlineInput.value, 10) || (oldArrival + duration);
+      const currentSlack = Math.max(duration, oldDeadline - oldArrival);
+
+      arrivalInput.value = parsedHour;
+      deadlineInput.value = parsedHour + currentSlack;
+
+      const runSync = async () => {
+        const seq = ++clockRequestSeq;
+        const container = document.getElementById("telemetry-grid");
+
+        try {
+          const snapshots = await Promise.all(
+            REGIONS.map(async (region) => {
+              const res = await fetch(`/telemetry/environment?region=${region}&hour=${parsedHour}`);
+              if (!res.ok) throw new Error(`Telemetry fetch failed for ${region} (${res.status})`);
+              return { region, data: await res.json() };
+            })
+          );
+
+          if (seq !== clockRequestSeq) return;
+
+          container.innerHTML = snapshots.map(({ region, data }) => `
+            <div class="region-card ${activeTargetRegion === region ? "active-target" : ""}" id="card-${region}">
+              <div class="region-header">
+                <span class="region-name">${region}</span>
+                <span class="wsi-tag">WSI ${data.water_stress_multiplier.toFixed(1)}x</span>
+              </div>
+              <div class="metric-grid">
+                <div class="metric-box">
+                  <div class="label">WET-BULB (Twb)</div>
+                  <div class="val">${data.wet_bulb_temp_c.toFixed(1)}°C</div>
+                </div>
+                <div class="metric-box">
+                  <div class="label">GRID CARBON</div>
+                  <div class="val">${data.carbon_intensity_g_kwh.toFixed(0)} <span style="font-size:11px">g/kWh</span></div>
+                </div>
+                <div class="metric-box">
+                  <div class="label">DYNAMIC PUE</div>
+                  <div class="val">${data.pue.toFixed(3)}</div>
+                </div>
+                <div class="metric-box">
+                  <div class="label">WUE (WATER)</div>
+                  <div class="val">${data.wue_site.toFixed(2)} <span style="font-size:11px">L/kWh</span></div>
+                </div>
+              </div>
             </div>
-            <div class="metric-box">
-              <div class="label">GRID CARBON</div>
-              <div class="val">${data.carbon_intensity_g_kwh.toFixed(0)} <span style="font-size:11px">g/kWh</span></div>
-            </div>
-            <div class="metric-box">
-              <div class="label">DYNAMIC PUE</div>
-              <div class="val">${data.pue.toFixed(3)}</div>
-            </div>
-            <div class="metric-box">
-              <div class="label">WUE (WATER)</div>
-              <div class="val">${data.wue_site.toFixed(2)} <span style="font-size:11px">L/kWh</span></div>
-            </div>
-          </div>
-        </div>
-      `);
+          `).join("");
+
+          await evaluateSingleJob();
+        } catch (err) {
+          if (seq !== clockRequestSeq) return;
+          console.error(err);
+          document.getElementById("telemetry-timestamp").textContent = "TELEMETRY FETCH ERROR";
+        }
+      };
+
+      clearTimeout(clockDebounceTimer);
+      if (immediate) {
+        runSync();
+      } else {
+        clockDebounceTimer = setTimeout(runSync, 120);
       }
-      container.innerHTML = cardsHtml.join("");
     }
 
     function syncWeights() {
       document.getElementById("val-w-carbon").textContent = parseFloat(document.getElementById("w-carbon").value).toFixed(2);
       document.getElementById("val-w-water").textContent = parseFloat(document.getElementById("w-water").value).toFixed(2);
       document.getElementById("val-w-cost").textContent = parseFloat(document.getElementById("w-cost").value).toFixed(2);
-      evaluateSingleJob();
+      clearTimeout(syncDebounceTimer);
+      syncDebounceTimer = setTimeout(() => evaluateSingleJob(), 100);
     }
 
     async function evaluateSingleJob() {
+      const seq = ++evalRequestSeq;
+      const arrivalVal = Number.parseInt(document.getElementById("job-arrival").value, 10);
+      const durationVal = Number.parseInt(document.getElementById("job-duration").value, 10);
+      const energyVal = Number.parseFloat(document.getElementById("job-energy").value);
+      const deadlineVal = Number.parseInt(document.getElementById("job-deadline").value, 10);
+
+      if (
+        Number.isNaN(arrivalVal) || arrivalVal < 0 ||
+        Number.isNaN(durationVal) || durationVal < 1 ||
+        Number.isNaN(energyVal) || energyVal <= 0 ||
+        Number.isNaN(deadlineVal) || deadlineVal < arrivalVal + durationVal
+      ) {
+        alert("Invalid workload specification: Ensure Arrival >= 0, Duration >= 1, Power > 0, and Deadline >= Arrival + Duration.");
+        return;
+      }
+
       const job = {
-        job_id: document.getElementById("job-id").value || "LLM-TRAIN-01",
-        arrival_time_hr: parseInt(document.getElementById("job-arrival").value) || 0,
-        duration_hrs: parseInt(document.getElementById("job-duration").value) || 4,
-        energy_per_hr_kwh: parseFloat(document.getElementById("job-energy").value) || 250.0,
-        deadline_hrs: parseInt(document.getElementById("job-deadline").value) || 14,
+        job_id: document.getElementById("job-id").value.trim() || "LLM-TRAIN-01",
+        arrival_time_hr: arrivalVal,
+        duration_hrs: durationVal,
+        energy_per_hr_kwh: energyVal,
+        deadline_hrs: deadlineVal,
         priority: 3
       };
 
@@ -744,57 +834,72 @@
       const wCost = parseFloat(document.getElementById("w-cost").value);
 
       const url = `/schedule/single?weight_carbon=${wCarbon}&weight_water=${wWater}&weight_cost=${wCost}`;
-      const res = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(job)
-      });
+      try {
+        const res = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(job)
+        });
 
-      if (!res.ok) {
-        alert("SLA Violation: Ensure Deadline Hour >= Arrival Hour + Duration Hours.");
-        return;
-      }
+        if (seq !== evalRequestSeq) return;
 
-      const data = await res.json();
-      const p = data.pareto;
-      const g = data.greedy;
+        if (!res.ok) {
+          alert("SLA Violation: Ensure Deadline Hour >= Arrival Hour + Duration Hours.");
+          return;
+        }
 
-      document.getElementById("frontier-meta").textContent =
-        `PARETO FRONTIER: ${data.frontier_count} NON-DOMINATED / ${data.total_windows} VALID WINDOWS`;
+        const data = await res.json();
+        if (seq !== evalRequestSeq) return;
 
-      // Update Hero Banner
-      document.getElementById("pareto-region").textContent = p.selected_region.toUpperCase();
-      document.getElementById("pareto-window").innerHTML = `EXECUTION WINDOW: HR ${p.start_hour} &rarr; HR ${p.finish_hour}`;
-      document.getElementById("pareto-co2").textContent = `${p.total_carbon_kg.toFixed(1)} kg`;
-      document.getElementById("pareto-water").textContent = `${p.total_water_liters.toFixed(1)} L`;
-      document.getElementById("pareto-cost").textContent = `$${p.total_cost_usd.toFixed(2)}`;
-      document.getElementById("pareto-energy").textContent = `${p.total_energy_kwh.toFixed(1)} kWh Total`;
-      document.getElementById("pareto-score").textContent = p.pareto_score.toFixed(2);
+        const p = data.pareto;
+        const g = data.greedy;
 
-      const co2Saved = g.total_carbon_kg > 0 ? ((1 - p.total_carbon_kg / g.total_carbon_kg) * 100).toFixed(1) : "0.0";
-      const waterSaved = g.total_water_liters > 0 ? ((1 - p.total_water_liters / g.total_water_liters) * 100).toFixed(1) : "0.0";
-      document.getElementById("delta-co2").textContent = `-${co2Saved}% vs Greedy`;
-      document.getElementById("delta-water").textContent = `-${waterSaved}% vs Greedy`;
+        document.getElementById("frontier-meta").textContent =
+          `PARETO FRONTIER: ${data.frontier_count} NON-DOMINATED / ${data.total_windows} VALID WINDOWS`;
 
-      // Highlight active region card
-      REGIONS.forEach(r => {
-        const el = document.getElementById(`card-${r}`);
-        if (el) el.classList.toggle("active-target", r === p.selected_region);
-      });
+        // Update Hero Banner
+        document.getElementById("pareto-region").textContent = p.selected_region.toUpperCase();
+        document.getElementById("pareto-window").innerHTML = `EXECUTION WINDOW: HR ${p.start_hour} &rarr; HR ${p.finish_hour}`;
+        document.getElementById("pareto-co2").textContent = `${p.total_carbon_kg.toFixed(1)} kg`;
+        document.getElementById("pareto-water").textContent = `${p.total_water_liters.toFixed(1)} L`;
+        document.getElementById("pareto-cost").textContent = `$${p.total_cost_usd.toFixed(2)}`;
+        document.getElementById("pareto-energy").textContent = `${p.total_energy_kwh.toFixed(1)} kWh Total`;
+        document.getElementById("pareto-score").textContent = p.pareto_score.toFixed(2);
 
-      // Populate Table
-      const order = [
-        { key: "greedy", label: "GREEDY (RUN-NOW)" },
-        { key: "carbon_only", label: "CARBON-ONLY" },
-        { key: "water_only", label: "WATER-ONLY" },
-        { key: "pareto", label: "PARETO ECO (OURS)" }
-      ];
+        const slaEl = document.getElementById("pareto-sla");
+        slaEl.textContent = p.sla_met ? "SLA MET" : "SLA VIOLATED";
+        slaEl.className = p.sla_met ? "stat-delta delta-good" : "stat-delta delta-warn";
 
-      const tbody = document.getElementById("policy-table-body");
-      tbody.innerHTML = order.map(item => {
-        const d = data[item.key];
-        const isPareto = item.key === "pareto";
-        return `
+        const co2Delta = formatDelta(p.total_carbon_kg, g.total_carbon_kg);
+        const co2El = document.getElementById("delta-co2");
+        co2El.textContent = co2Delta.text;
+        co2El.className = co2Delta.cls;
+
+        const waterDelta = formatDelta(p.total_water_liters, g.total_water_liters);
+        const waterEl = document.getElementById("delta-water");
+        waterEl.textContent = waterDelta.text;
+        waterEl.className = waterDelta.cls;
+
+        // Highlight active region card
+        activeTargetRegion = p.selected_region;
+        REGIONS.forEach(r => {
+          const el = document.getElementById(`card-${r}`);
+          if (el) el.classList.toggle("active-target", r === activeTargetRegion);
+        });
+
+        // Populate Table
+        const order = [
+          { key: "greedy", label: "GREEDY (RUN-NOW)" },
+          { key: "carbon_only", label: "CARBON-ONLY" },
+          { key: "water_only", label: "WATER-ONLY" },
+          { key: "pareto", label: "PARETO ECO (OURS)" }
+        ];
+
+        const tbody = document.getElementById("policy-table-body");
+        tbody.innerHTML = order.map(item => {
+          const d = data[item.key];
+          const isPareto = item.key === "pareto";
+          return `
         <tr class="${isPareto ? 'row-pareto' : ''}">
           <td>${item.label}</td>
           <td>${d.selected_region.toUpperCase()}</td>
@@ -806,38 +911,48 @@
           <td>${d.pareto_score.toFixed(2)}</td>
         </tr>
       `;
-      }).join("");
+        }).join("");
 
-      // Render Comparative Bars
-      const maxCo2 = Math.max(...order.map(o => data[o.key].total_carbon_kg), 1);
-      const maxWater = Math.max(...order.map(o => data[o.key].total_water_liters), 1);
+        // Render Comparative Bars
+        const maxCo2 = Math.max(...order.map(o => data[o.key].total_carbon_kg), 1);
+        const maxWater = Math.max(...order.map(o => data[o.key].total_water_liters), 1);
 
-      document.getElementById("carbon-bars").innerHTML = order.map(o => {
-        const val = data[o.key].total_carbon_kg;
-        const pct = (val / maxCo2) * 100;
-        const color = o.key === "pareto" ? "var(--eco-green)" : (o.key === "greedy" ? "var(--swiss-red)" : "var(--ink)");
-        return `
+        document.getElementById("carbon-bars").innerHTML = order.map(o => {
+          const val = data[o.key].total_carbon_kg;
+          const pct = (val / maxCo2) * 100;
+          const color = o.key === "pareto" ? "var(--eco-green)" : (o.key === "greedy" ? "var(--swiss-red)" : "var(--ink)");
+          return `
         <div class="bar-row">
           <div class="bar-row-meta"><span>${o.label}</span><span>${val.toFixed(1)} kg</span></div>
           <div class="bar-track"><div class="bar-fill" style="width:${pct}%; background:${color};"></div></div>
         </div>
       `;
-      }).join("");
+        }).join("");
 
-      document.getElementById("water-bars").innerHTML = order.map(o => {
-        const val = data[o.key].total_water_liters;
-        const pct = (val / maxWater) * 100;
-        const color = o.key === "pareto" ? "var(--water-blue)" : (o.key === "greedy" ? "var(--swiss-red)" : "var(--ink)");
-        return `
+        document.getElementById("water-bars").innerHTML = order.map(o => {
+          const val = data[o.key].total_water_liters;
+          const pct = (val / maxWater) * 100;
+          const color = o.key === "pareto" ? "var(--water-blue)" : (o.key === "greedy" ? "var(--swiss-red)" : "var(--ink)");
+          return `
         <div class="bar-row">
           <div class="bar-row-meta"><span>${o.label}</span><span>${val.toFixed(1)} L</span></div>
           <div class="bar-track"><div class="bar-fill" style="width:${pct}%; background:${color};"></div></div>
         </div>
       `;
-      }).join("");
+        }).join("");
+      } catch (err) {
+        if (seq !== evalRequestSeq) return;
+        console.error(err);
+        document.getElementById("frontier-meta").textContent = "EVALUATION REQUEST FAILED";
+      }
     }
 
     async function runBatchBenchmark() {
+      const btn = document.getElementById("btn-batch");
+      const originalLabel = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "RUNNING 25-JOB SIMULATION...";
+
       const jobs = [];
       for (let i = 0; i < 25; i++) {
         const arrival = i % 12;
@@ -860,15 +975,17 @@
         weight_cost: parseFloat(document.getElementById("w-cost").value)
       };
 
-      const res = await fetch("/simulate/batch", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload)
-      });
-      const results = await res.json();
+      try {
+        const res = await fetch("/simulate/batch", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        });
+        if (!res.ok) throw new Error(`Batch simulation failed (${res.status})`);
+        const results = await res.json();
 
-      document.getElementById("batch-section").style.display = "block";
-      document.getElementById("batch-table-body").innerHTML = results.map(r => `
+        document.getElementById("batch-section").style.display = "block";
+        document.getElementById("batch-table-body").innerHTML = results.map(r => `
       <tr class="${r.policy_name === 'pareto' ? 'row-pareto' : ''}">
         <td>${r.policy_name.toUpperCase()}</td>
         <td>${r.sla_success_rate_pct.toFixed(1)}%</td>
@@ -878,11 +995,17 @@
         <td>${JSON.stringify(r.regional_job_distribution)}</td>
       </tr>
     `).join("");
+      } catch (err) {
+        console.error(err);
+        alert("Failed to run batch simulation. Check API server logs.");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = originalLabel;
+      }
     }
 
-    window.addEventListener("DOMContentLoaded", async () => {
-      await updateEnvironmentClock(0);
-      await evaluateSingleJob();
+    window.addEventListener("DOMContentLoaded", () => {
+      updateEnvironmentClock(0, true);
     });
   </script>
 </body>
