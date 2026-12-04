@@ -256,7 +256,8 @@
     }
 
     input[type="number"],
-    input[type="text"] {
+    input[type="text"],
+    select {
       width: 100%;
       padding: 8px 10px;
       font-family: var(--font-mono);
@@ -572,6 +573,34 @@
 
         <div class="panel-group">
           <div class="panel-title">
+            <span>HEATWAVE STRESS-TEST</span>
+            <span id="heatwave-badge" style="color: var(--ink-muted);">NOMINAL</span>
+          </div>
+
+          <div class="control-row">
+            <div class="control-label">
+              <span>TARGET NODE</span>
+            </div>
+            <select id="heatwave-region" onchange="syncHeatwave()">
+              <option value="all">ALL REGIONS (GLOBAL)</option>
+              <option value="stockholm" selected>STOCKHOLM (COLD NODE)</option>
+              <option value="oregon">OREGON</option>
+              <option value="mumbai">MUMBAI</option>
+              <option value="rajasthan">RAJASTHAN</option>
+            </select>
+          </div>
+
+          <div class="control-row">
+            <div class="control-label">
+              <span>TEMP OFFSET (&Delta;T<sub>wb</sub>)</span>
+              <span id="val-temp-offset">+0°C</span>
+            </div>
+            <input type="range" id="temp-offset" min="0" max="25" step="1" value="0" oninput="syncHeatwave()" />
+          </div>
+        </div>
+
+        <div class="panel-group">
+          <div class="panel-title">
             <span>WORKLOAD TRACE SPECIFICATION</span>
             <span>SLA</span>
           </div>
@@ -713,6 +742,26 @@
       return { text: `${sign}${pct.toFixed(1)}% vs Greedy`, cls };
     }
 
+    function getHeatwaveParams() {
+      return {
+        offset: Number.parseFloat(document.getElementById("temp-offset").value) || 0,
+        region: document.getElementById("heatwave-region").value || "all"
+      };
+    }
+
+    function syncHeatwave() {
+      const { offset } = getHeatwaveParams();
+      const valEl = document.getElementById("val-temp-offset");
+      const badgeEl = document.getElementById("heatwave-badge");
+
+      valEl.textContent = `+${offset}°C`;
+      valEl.style.color = offset > 0 ? "var(--swiss-red)" : "var(--ink)";
+      badgeEl.textContent = offset > 0 ? "HEATWAVE ACTIVE" : "NOMINAL";
+      badgeEl.style.color = offset > 0 ? "var(--swiss-red)" : "var(--ink-muted)";
+
+      updateEnvironmentClock(document.getElementById("hour-slider").value);
+    }
+
     function updateEnvironmentClock(hour, immediate = false) {
       const parsedHour = Number.parseInt(hour, 10) || 0;
       const clockHour = (14 + parsedHour) % 24;
@@ -740,11 +789,14 @@
       const runSync = async () => {
         const seq = ++clockRequestSeq;
         const container = document.getElementById("telemetry-grid");
+        const { offset, region: hwRegion } = getHeatwaveParams();
 
         try {
           const snapshots = await Promise.all(
             REGIONS.map(async (region) => {
-              const res = await fetch(`/telemetry/environment?region=${region}&hour=${parsedHour}`);
+              const res = await fetch(
+                `/telemetry/environment?region=${region}&hour=${parsedHour}&temp_offset_c=${offset}&heatwave_region=${hwRegion}`
+              );
               if (!res.ok) throw new Error(`Telemetry fetch failed for ${region} (${res.status})`);
               return { region, data: await res.json() };
             })
@@ -752,32 +804,37 @@
 
           if (seq !== clockRequestSeq) return;
 
-          container.innerHTML = snapshots.map(({ region, data }) => `
-            <div class="region-card ${activeTargetRegion === region ? "active-target" : ""}" id="card-${region}">
-              <div class="region-header">
-                <span class="region-name">${region}</span>
-                <span class="wsi-tag">WSI ${data.water_stress_multiplier.toFixed(1)}x</span>
+          container.innerHTML = snapshots.map(({ region, data }) => {
+            const isStressed = offset > 0 && (hwRegion === "all" || hwRegion === region);
+            return `
+              <div class="region-card ${activeTargetRegion === region ? "active-target" : ""}" id="card-${region}">
+                <div class="region-header">
+                  <span class="region-name">${region}</span>
+                  <span class="wsi-tag">WSI ${data.water_stress_multiplier.toFixed(1)}x</span>
+                </div>
+                <div class="metric-grid">
+                  <div class="metric-box">
+                    <div class="label">WET-BULB (Twb)</div>
+                    <div class="val" style="${isStressed ? "color: var(--swiss-red);" : ""}">
+                      ${data.wet_bulb_temp_c.toFixed(1)}°C
+                    </div>
+                  </div>
+                  <div class="metric-box">
+                    <div class="label">GRID CARBON</div>
+                    <div class="val">${data.carbon_intensity_g_kwh.toFixed(0)} <span style="font-size:11px">g/kWh</span></div>
+                  </div>
+                  <div class="metric-box">
+                    <div class="label">DYNAMIC PUE</div>
+                    <div class="val">${data.pue.toFixed(3)}</div>
+                  </div>
+                  <div class="metric-box">
+                    <div class="label">WUE (WATER)</div>
+                    <div class="val">${data.wue_site.toFixed(2)} <span style="font-size:11px">L/kWh</span></div>
+                  </div>
+                </div>
               </div>
-              <div class="metric-grid">
-                <div class="metric-box">
-                  <div class="label">WET-BULB (Twb)</div>
-                  <div class="val">${data.wet_bulb_temp_c.toFixed(1)}°C</div>
-                </div>
-                <div class="metric-box">
-                  <div class="label">GRID CARBON</div>
-                  <div class="val">${data.carbon_intensity_g_kwh.toFixed(0)} <span style="font-size:11px">g/kWh</span></div>
-                </div>
-                <div class="metric-box">
-                  <div class="label">DYNAMIC PUE</div>
-                  <div class="val">${data.pue.toFixed(3)}</div>
-                </div>
-                <div class="metric-box">
-                  <div class="label">WUE (WATER)</div>
-                  <div class="val">${data.wue_site.toFixed(2)} <span style="font-size:11px">L/kWh</span></div>
-                </div>
-              </div>
-            </div>
-          `).join("");
+            `;
+          }).join("");
 
           await evaluateSingleJob();
         } catch (err) {
@@ -832,8 +889,9 @@
       const wCarbon = parseFloat(document.getElementById("w-carbon").value);
       const wWater = parseFloat(document.getElementById("w-water").value);
       const wCost = parseFloat(document.getElementById("w-cost").value);
+      const { offset, region: hwRegion } = getHeatwaveParams();
 
-      const url = `/schedule/single?weight_carbon=${wCarbon}&weight_water=${wWater}&weight_cost=${wCost}`;
+      const url = `/schedule/single?weight_carbon=${wCarbon}&weight_water=${wWater}&weight_cost=${wCost}&temp_offset_c=${offset}&heatwave_region=${hwRegion}`;
       try {
         const res = await fetch(url, {
           method: "POST",
@@ -967,12 +1025,15 @@
         });
       }
 
+      const { offset, region: hwRegion } = getHeatwaveParams();
       const payload = {
         jobs,
         regional_capacity_kw: 500.0,
         weight_carbon: parseFloat(document.getElementById("w-carbon").value),
         weight_water: parseFloat(document.getElementById("w-water").value),
-        weight_cost: parseFloat(document.getElementById("w-cost").value)
+        weight_cost: parseFloat(document.getElementById("w-cost").value),
+        temp_offset_c: offset,
+        heatwave_region: hwRegion
       };
 
       try {
