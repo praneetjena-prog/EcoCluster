@@ -1,9 +1,9 @@
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 from typing import List, Optional
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from src.database import get_recent_decisions, init_db, log_decision
 from src.env_twin import REGIONS, EnvironmentalDigitalTwin
+from src.forecaster import EcoForecaster
 from src.schedulers.baseline import BaselineSchedulers, get_all_valid_windows
 from src.schedulers.pareto import ParetoEcoScheduler
 from src.schemas import HourlyEnvironment, Job, RegionName, ScheduleDecision
@@ -62,14 +63,29 @@ def _compute_pareto_score(
     )
 
 
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Startup: initialize SQLite ledger and load ML forecaster once into RAM
+    init_db()
+    try:
+        app.state.forecaster = EcoForecaster()
+        print("EcoCluster ML Forecaster loaded successfully.")
+    except FileNotFoundError as exc:
+        app.state.forecaster = None
+        print(f"WARNING: {exc} (/telemetry/forecast disabled until trained)")
+
+    yield
+
+    # Shutdown: release in-memory model reference
+    app.state.forecaster = None
+
+
 app = FastAPI(
     title="EcoCluster Telemetry & Pareto Engine",
     description="Carbon- and water-aware trace scheduling engine for geo-distributed clusters",
-    version="1.0.0",
+    version="1.1.0",
+    lifespan=lifespan,
 )
-
-# Initialize SQLite ESG audit ledger on startup
-init_db()
 
 app.add_middleware(
     CORSMiddleware,
@@ -93,11 +109,24 @@ class BenchmarkRequest(BaseModel):
     heatwave_region: str = "all"
 
 
+class ForecastResponse(BaseModel):
+    region: str
+    current_hour: int
+    forecast_hour: int
+    horizon_hrs: int
+    predicted_wet_bulb_temp_c: float
+    predicted_carbon_intensity_g_kwh: float
+    predicted_pue: float
+    predicted_wue_site: float
+
+
 @app.get("/")
-def root():
+def root(request: Request):
+    ml_ready = getattr(request.app.state, "forecaster", None) is not None
     return {
         "service": "Eco-Cluster Scheduler",
         "status": "operational",
+        "ml_forecaster_loaded": ml_ready,
         "dashboard_url": "http://127.0.0.1:8000/dashboard",
         "explorer_url": "http://127.0.0.1:8000/explorer",
         "supported_regions": [r.value for r in RegionName],
@@ -105,6 +134,7 @@ def root():
             "/dashboard",
             "/explorer",
             "/telemetry/environment",
+            "/telemetry/forecast",
             "/schedule/single",
             "/simulate/batch",
             "/reports/audit",
@@ -138,6 +168,26 @@ def get_environment_telemetry(
     """Returns dynamic wet-bulb temperature, carbon intensity, PUE, and WUE for a region."""
     with apply_heatwave_offset(temp_offset_c, heatwave_region):
         return EnvironmentalDigitalTwin.get_environment(region, hour)
+
+
+@app.get("/telemetry/forecast", response_model=ForecastResponse)
+def get_ml_forecast(
+    request: Request,
+    region: RegionName = Query(..., description="Target data center region"),
+    hour: int = Query(0, ge=0, le=8760, description="Current simulated hour"),
+    temp_offset_c: float = Query(0.0, ge=0.0, le=25.0, description="Optional heatwave offset (°C)"),
+    heatwave_region: str = Query("all", description="Region affected by heatwave offset"),
+):
+    """Predicts +6h wet-bulb temperature, grid carbon intensity, PUE, and WUE using HistGradientBoosting."""
+    forecaster: Optional[EcoForecaster] = getattr(request.app.state, "forecaster", None)
+    if forecaster is None:
+        raise HTTPException(
+            status_code=503,
+            detail="ML forecaster not loaded. Run `python scripts/train_forecaster.py` and restart the server.",
+        )
+
+    with apply_heatwave_offset(temp_offset_c, heatwave_region):
+        return forecaster.predict_ahead(region, hour)
 
 
 @app.post("/schedule/single")
