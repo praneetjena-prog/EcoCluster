@@ -197,6 +197,51 @@
       margin-top: 2px;
     }
 
+    .forecast-strip {
+      margin-top: 14px;
+      padding: 10px 12px;
+      border: var(--border);
+      background: var(--bg-paper);
+    }
+
+    .forecast-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      color: var(--ink-muted);
+      margin-bottom: 6px;
+    }
+
+    .forecast-badge {
+      padding: 1px 5px;
+      font-size: 9px;
+      border: 1px solid var(--ink);
+      background: var(--bg-surface);
+    }
+
+    .forecast-badge.breach {
+      background: var(--swiss-red);
+      color: #FFFFFF;
+      border-color: var(--swiss-red);
+    }
+
+    .forecast-badge.safe {
+      color: var(--eco-green);
+      border-color: var(--eco-green);
+    }
+
+    .forecast-metrics {
+      display: flex;
+      justify-content: space-between;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 700;
+    }
+
     /* MAIN WORKSPACE: LEFT CONTROLS + RIGHT PARETO MATRIX */
     .workspace {
       display: grid;
@@ -771,7 +816,7 @@
       document.getElementById("clock-display").textContent =
         `HR ${String(parsedHour).padStart(2, "0")} (${formattedClock})`;
       document.getElementById("telemetry-timestamp").textContent =
-        `SNAPSHOT: HOUR ${parsedHour}`;
+        `SNAPSHOT: HOUR ${parsedHour} (+6H ML FORECAST ACTIVE)`;
 
       // Sync arrival and shift deadline to preserve current SLA slack
       const arrivalInput = document.getElementById("job-arrival");
@@ -794,18 +839,60 @@
         try {
           const snapshots = await Promise.all(
             REGIONS.map(async (region) => {
-              const res = await fetch(
-                `/telemetry/environment?region=${region}&hour=${parsedHour}&temp_offset_c=${offset}&heatwave_region=${hwRegion}`
-              );
-              if (!res.ok) throw new Error(`Telemetry fetch failed for ${region} (${res.status})`);
-              return { region, data: await res.json() };
+              const query = `region=${region}&hour=${parsedHour}&temp_offset_c=${offset}&heatwave_region=${hwRegion}`;
+
+              // Fire current telemetry and +6h ML forecast in parallel
+              const [envRes, fcRes] = await Promise.all([
+                fetch(`/telemetry/environment?${query}`),
+                fetch(`/telemetry/forecast?${query}`).catch(() => null),
+              ]);
+
+              if (!envRes.ok) throw new Error(`Telemetry fetch failed for ${region} (${envRes.status})`);
+
+              const data = await envRes.json();
+              const forecast = fcRes && fcRes.ok ? await fcRes.json() : null;
+              return { region, data, forecast };
             })
           );
 
           if (seq !== clockRequestSeq) return;
 
-          container.innerHTML = snapshots.map(({ region, data }) => {
+          container.innerHTML = snapshots.map(({ region, data, forecast }) => {
             const isStressed = offset > 0 && (hwRegion === "all" || hwRegion === region);
+
+            let forecastHtml = `
+              <div class="forecast-strip">
+                <div class="forecast-header">
+                  <span>+6H ML FORECAST</span>
+                  <span class="forecast-badge">OFFLINE</span>
+                </div>
+                <div class="forecast-metrics" style="color: var(--ink-muted); font-size: 11px;">
+                  Train model to enable predictions
+                </div>
+              </div>
+            `;
+
+            if (forecast) {
+              const breachesCutoff = forecast.predicted_wet_bulb_temp_c > 15.0;
+              const badgeCls = breachesCutoff ? "breach" : "safe";
+              const badgeTxt = breachesCutoff ? "WET COOLING" : "DRY COOLING";
+              const twbColor = breachesCutoff ? "color: var(--swiss-red);" : "";
+
+              forecastHtml = `
+                <div class="forecast-strip">
+                  <div class="forecast-header">
+                    <span>+6H ML (HR ${forecast.forecast_hour})</span>
+                    <span class="forecast-badge ${badgeCls}">${badgeTxt}</span>
+                  </div>
+                  <div class="forecast-metrics">
+                    <span style="${twbColor}">${forecast.predicted_wet_bulb_temp_c.toFixed(1)}°C</span>
+                    <span>${forecast.predicted_carbon_intensity_g_kwh.toFixed(0)} g</span>
+                    <span>${forecast.predicted_wue_site.toFixed(2)} L</span>
+                  </div>
+                </div>
+              `;
+            }
+
             return `
               <div class="region-card ${activeTargetRegion === region ? "active-target" : ""}" id="card-${region}">
                 <div class="region-header">
@@ -832,6 +919,7 @@
                     <div class="val">${data.wue_site.toFixed(2)} <span style="font-size:11px">L/kWh</span></div>
                   </div>
                 </div>
+                ${forecastHtml}
               </div>
             `;
           }).join("");
