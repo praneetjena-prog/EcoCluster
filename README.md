@@ -2,6 +2,7 @@
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.110+-green.svg)](https://fastapi.tiangolo.com)
+[![EcoCluster CI](https://github.com/praneetjena-prog/EcoCluster/actions/workflows/ci.yml/badge.svg)](https://github.com/praneetjena-prog/EcoCluster/actions/workflows/ci.yml)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 
 EcoCluster is a discrete-event trace simulator, ML-assisted predict-then-optimize engine, and multi-objective scheduler designed for geo-distributed data centers. It tackles the **Carbon-Water Ecological Conflict**: shifting computing workloads to regions rich in midday solar energy often incurs severe evaporative cooling water loss in arid, high-temperature climates.
@@ -70,7 +71,7 @@ By modeling ambient wet-bulb temperatures ($T_{wb}$), dynamic $PUE$, non-linear 
 ### 1. Ambient Wet-Bulb Psychrometrics (Stull's Equation)
 $$T_{wb} = T_a \cdot \arctan\left(0.151977 \sqrt{RH + 8.313659}\right) + \arctan(T_a + RH) - \arctan(RH - 1.676331) + 0.00391838 \cdot (RH)^{1.5} \cdot \arctan(0.023101 \cdot RH) - 4.686035$$
 
-### 2. Cooling Thermodynamics ($PUE$ and $WUE_{\text{site}}$)
+### 2. Cooling Thermodynamics (PUE and WUE<sub>site</sub>)
 $$PUE(T_{wb}) = \begin{cases} 
 1.10, & T_{wb} \le 15^{\circ}\text{C} \\
 1.10 + 0.012 \cdot (T_{wb} - 15.0), & T_{wb} > 15^{\circ}\text{C}
@@ -96,7 +97,7 @@ $$\min_{(r, t) \in \mathcal{P}_j} \left[ w_{\text{carbon}} \cdot C_{j,r,t} + \Bi
 
 ## Benchmark Results (150 Trace Jobs, 500 kW/Region Cap)
 
-| Policy | SLA Met (%) | Total $CO_2$ (kg) | Total Water (L) | Total Cost ($) | $\Delta CO_2$ vs. Greedy | $\Delta$ Water vs. Greedy |
+| Policy | SLA Met (%) | Total CO₂ (kg) | Total Water (L) | Total Cost ($) | Δ CO₂ vs. Greedy | Δ Water vs. Greedy |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
 | **Greedy (Run-Now)** | 92.0% | 42,744.89 | 156,184.30 | 9,657.09 | Baseline | Baseline |
 | **Carbon-Only** | 90.0% | 25,617.49 | 110,066.26 | 7,374.45 | **-40.1%** | -29.5% |
@@ -110,11 +111,16 @@ $$\min_{(r, t) \in \mathcal{P}_j} \left[ w_{\text{carbon}} \cdot C_{j,r,t} + \Bi
 ## Quickstart
 
 ### 1. Environment Setup
-```powershell
+```bash
 git clone https://github.com/praneetjena-prog/EcoCluster.git
 cd EcoCluster
 python -m venv venv
+
+# Windows PowerShell:
 .\venv\Scripts\Activate.ps1
+# macOS / Linux:
+# source venv/bin/activate
+
 pip install -r requirements.txt
 ```
 
