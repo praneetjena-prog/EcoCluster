@@ -587,188 +587,224 @@
       <aside class="control-panel">
         <div class="panel-group">
           <div class="panel-title">
-            <span>PARETO OBJECTIVE WEIGHTS</span>
-            <span style="color: var(--swiss-red);">LIVE</span>
+            <span>SCHEDULER ENGINE MODE</span>
+            <span id="mode-badge" style="color: var(--ink-muted);">ORACLE</span>
           </div>
-
           <div class="control-row">
-            <div class="control-label">
-              <span>CARBON WEIGHT (w_carbon)</span>
-              <span id="val-w-carbon">1.50</span>
-            </div>
-            <input type="range" id="w-carbon" min="0.0" max="5.0" step="0.1" value="1.5" oninput="syncWeights()" />
-          </div>
-
-          <div class="control-row">
-            <div class="control-label">
-              <span>DROUGHT WATER WEIGHT (w_water)</span>
-              <span id="val-w-water">0.05</span>
-            </div>
-            <input type="range" id="w-water" min="0.00" max="0.50" step="0.01" value="0.05" oninput="syncWeights()" />
-          </div>
-
-          <div class="control-row">
-            <div class="control-label">
-              <span>ELECTRICITY COST WEIGHT (w_cost)</span>
-              <span id="val-w-cost">0.20</span>
-            </div>
-            <input type="range" id="w-cost" min="0.00" max="2.00" step="0.05" value="0.20" oninput="syncWeights()" />
-          </div>
-        </div>
-
-        <div class="panel-group">
-          <div class="panel-title">
-            <span>HEATWAVE STRESS-TEST</span>
-            <span id="heatwave-badge" style="color: var(--ink-muted);">NOMINAL</span>
-          </div>
-
-          <div class="control-row">
-            <div class="control-label">
-              <span>TARGET NODE</span>
-            </div>
-            <select id="heatwave-region" onchange="syncHeatwave()">
-              <option value="all">ALL REGIONS (GLOBAL)</option>
-              <option value="stockholm" selected>STOCKHOLM (COLD NODE)</option>
-              <option value="oregon">OREGON</option>
-              <option value="mumbai">MUMBAI</option>
-              <option value="rajasthan">RAJASTHAN</option>
+            <select id="scheduler-mode" onchange="syncSchedulerMode()">
+              <option value="oracle" selected>ORACLE (GROUND-TRUTH FUTURE)</option>
+              <option value="ml_forecast">ML PREDICT-THEN-OPTIMIZE</option>
             </select>
           </div>
-
-          <div class="control-row">
-            <div class="control-label">
-              <span>TEMP OFFSET (&Delta;T<sub>wb</sub>)</span>
-              <span id="val-temp-offset">+0°C</span>
-            </div>
-            <input type="range" id="temp-offset" min="0" max="25" step="1" value="0" oninput="syncHeatwave()" />
-          </div>
         </div>
-
-        <div class="panel-group">
-          <div class="panel-title">
-            <span>WORKLOAD TRACE SPECIFICATION</span>
-            <span>SLA</span>
-          </div>
-
-          <div class="input-grid-2">
-            <div class="control-row">
-              <div class="control-label"><span>JOB ID</span></div>
-              <input type="text" id="job-id" value="LLM-TRAIN-01" />
-            </div>
-            <div class="control-row">
-              <div class="control-label"><span>ARRIVAL (HR)</span></div>
-              <input type="number" id="job-arrival" value="0" min="0" max="72" />
-            </div>
-            <div class="control-row">
-              <div class="control-label"><span>DURATION (HRS)</span></div>
-              <input type="number" id="job-duration" value="4" min="1" max="24" />
-            </div>
-            <div class="control-row">
-              <div class="control-label"><span>DEADLINE (HR)</span></div>
-              <input type="number" id="job-deadline" value="14" min="2" max="96" />
-            </div>
-          </div>
-
-          <div class="control-row" style="margin-top: 10px;">
-            <div class="control-label"><span>COMPUTE POWER DEMAND (kW / HR)</span></div>
-            <input type="number" id="job-energy" value="250" step="25" min="25" max="1000" />
-          </div>
-        </div>
-
-        <button class="btn-primary" onclick="evaluateSingleJob()">EXECUTE PARETO EVALUATION</button>
-        <button class="btn-secondary" id="btn-batch" onclick="runBatchBenchmark()">RUN 25-JOB CLUSTER QUEUE
-          SIMULATION</button>
-      </aside>
-
-      <!-- RIGHT WORKSPACE: PARETO DECISION & POLICY COMPARISON -->
-      <main class="results-canvas">
-        <div class="hero-decision">
-          <div class="hero-left">
-            <div class="kicker" style="color: #A1A1AA;">SELECTED PARETO OPTIMAL TARGET</div>
-            <div class="hero-region" id="pareto-region">STOCKHOLM</div>
-            <div style="font-family: var(--font-mono); font-size: 12px; color: #E4E4E7;" id="pareto-window">
-              EXECUTION WINDOW: HR 08 &rarr; HR 12
-            </div>
-          </div>
-          <div class="hero-right">
-            <div class="stat-block">
-              <div class="stat-kicker">CARBON FOOTPRINT</div>
-              <div class="stat-num" id="pareto-co2">-- kg</div>
-              <div class="stat-delta delta-good" id="delta-co2">--% vs Greedy</div>
-            </div>
-            <div class="stat-block">
-              <div class="stat-kicker">COOLING WATER</div>
-              <div class="stat-num" id="pareto-water">-- L</div>
-              <div class="stat-delta delta-good" id="delta-water">--% vs Greedy</div>
-            </div>
-            <div class="stat-block">
-              <div class="stat-kicker">OPEX ELECTRICITY</div>
-              <div class="stat-num" id="pareto-cost">$--</div>
-              <div class="stat-delta" id="pareto-energy">-- kWh Total</div>
-            </div>
-            <div class="stat-block">
-              <div class="stat-kicker">COMPOSITE SCORE</div>
-              <div class="stat-num" id="pareto-score">--</div>
-              <div class="stat-delta delta-good" id="pareto-sla">SLA MET</div>
-            </div>
-          </div>
-        </div>
-
-        <!-- 4-POLICY COMPARISON TABLE -->
-        <div>
-          <div class="kicker" style="margin-bottom: 8px;">COMPARATIVE POLICY MATRIX (SINGLE WORKLOAD)</div>
-          <table class="swiss-table">
-            <thead>
-              <tr>
-                <th>POLICY ENGINE</th>
-                <th>TARGET REGION</th>
-                <th>START &rarr; END</th>
-                <th>ENERGY (kWh)</th>
-                <th>CARBON (kg CO2)</th>
-                <th>WATER (Liters)</th>
-                <th>COST (USD)</th>
-                <th>PARETO SCORE</th>
-              </tr>
-            </thead>
-            <tbody id="policy-table-body">
-              <!-- Populated by JS -->
-            </tbody>
-          </table>
-        </div>
-
-        <!-- VISUAL TRADE-OFF BARS -->
-        <div class="bars-grid">
-          <div class="bar-card">
-            <div class="panel-title"><span>CARBON EMISSIONS BY POLICY (kg CO2eq)</span></div>
-            <div id="carbon-bars"></div>
-          </div>
-          <div class="bar-card">
-            <div class="panel-title"><span>EVAPORATIVE COOLING WATER BY POLICY (Liters)</span></div>
-            <div id="water-bars"></div>
-          </div>
-        </div>
-
-        <!-- BATCH QUEUE BENCHMARK SECTION -->
-        <div id="batch-section" style="display: none;">
-          <div class="kicker" style="margin-bottom: 8px; color: var(--swiss-red);">
-            CLUSTER CAPACITY QUEUE SIMULATION (500 kW / REGION CAP)
-          </div>
-          <table class="swiss-table">
-            <thead>
-              <tr>
-                <th>POLICY</th>
-                <th>SLA MET (%)</th>
-                <th>TOTAL CO2 (kg)</th>
-                <th>TOTAL WATER (L)</th>
-                <th>TOTAL COST ($)</th>
-                <th>REGIONAL JOB ALLOCATION</th>
-              </tr>
-            </thead>
-            <tbody id="batch-table-body"></tbody>
-          </table>
-        </div>
-      </main>
+        <span>PARETO OBJECTIVE WEIGHTS</span>
+        <span style="color: var(--swiss-red);">LIVE</span>
     </div>
+
+    <div class="control-row">
+      <div class="control-label">
+        <span>CARBON WEIGHT (w_carbon)</span>
+        <span id="val-w-carbon">1.50</span>
+      </div>
+      <input type="range" id="w-carbon" min="0.0" max="5.0" step="0.1" value="1.5" oninput="syncWeights()" />
+    </div>
+
+    <div class="control-row">
+      <div class="control-label">
+        <span>DROUGHT WATER WEIGHT (w_water)</span>
+        <span id="val-w-water">0.05</span>
+      </div>
+      <input type="range" id="w-water" min="0.00" max="0.50" step="0.01" value="0.05" oninput="syncWeights()" />
+    </div>
+
+    <div class="control-row">
+      <div class="control-label">
+        <span>ELECTRICITY COST WEIGHT (w_cost)</span>
+        <span id="val-w-cost">0.20</span>
+      </div>
+      <input type="range" id="w-cost" min="0.00" max="2.00" step="0.05" value="0.20" oninput="syncWeights()" />
+    </div>
+  </div>
+
+  <div class="panel-group">
+    <div class="panel-title">
+      <span>HEATWAVE STRESS-TEST</span>
+      <span id="heatwave-badge" style="color: var(--ink-muted);">NOMINAL</span>
+    </div>
+
+    <div class="control-row">
+      <div class="control-label">
+        <span>TARGET NODE</span>
+      </div>
+      <select id="heatwave-region" onchange="syncHeatwave()">
+        <option value="all">ALL REGIONS (GLOBAL)</option>
+        <option value="stockholm" selected>STOCKHOLM (COLD NODE)</option>
+        <option value="oregon">OREGON</option>
+        <option value="mumbai">MUMBAI</option>
+        <option value="rajasthan">RAJASTHAN</option>
+      </select>
+    </div>
+
+    <div class="control-row">
+      <div class="control-label">
+        <span>TEMP OFFSET (&Delta;T<sub>wb</sub>)</span>
+        <span id="val-temp-offset">+0°C</span>
+      </div>
+      <input type="range" id="temp-offset" min="0" max="25" step="1" value="0" oninput="syncHeatwave()" />
+    </div>
+  </div>
+
+  <div class="panel-group">
+    <div class="panel-title">
+      <span>WORKLOAD TRACE SPECIFICATION</span>
+      <span>SLA</span>
+    </div>
+
+    <div class="input-grid-2">
+      <div class="control-row">
+        <div class="control-label"><span>JOB ID</span></div>
+        <input type="text" id="job-id" value="LLM-TRAIN-01" />
+      </div>
+      <div class="control-row">
+        <div class="control-label"><span>ARRIVAL (HR)</span></div>
+        <input type="number" id="job-arrival" value="0" min="0" max="72" />
+      </div>
+      <div class="control-row">
+        <div class="control-label"><span>DURATION (HRS)</span></div>
+        <input type="number" id="job-duration" value="4" min="1" max="24" />
+      </div>
+      <div class="control-row">
+        <div class="control-label"><span>DEADLINE (HR)</span></div>
+        <input type="number" id="job-deadline" value="14" min="2" max="96" />
+      </div>
+    </div>
+
+    <div class="control-row" style="margin-top: 10px;">
+      <div class="control-label"><span>COMPUTE POWER DEMAND (kW / HR)</span></div>
+      <input type="number" id="job-energy" value="250" step="25" min="25" max="1000" />
+    </div>
+  </div>
+
+  <button class="btn-primary" onclick="evaluateSingleJob()">EXECUTE PARETO EVALUATION</button>
+  <button class="btn-secondary" id="btn-batch" onclick="runBatchBenchmark()">RUN 25-JOB CLUSTER QUEUE
+    SIMULATION</button>
+  </aside>
+
+  <!-- RIGHT WORKSPACE: PARETO DECISION & POLICY COMPARISON -->
+  <main class="results-canvas">
+    <div class="hero-decision">
+      <div class="hero-left">
+        <div class="kicker" style="color: #A1A1AA;">SELECTED PARETO OPTIMAL TARGET</div>
+        <div class="hero-region" id="pareto-region">STOCKHOLM</div>
+        <div style="font-family: var(--font-mono); font-size: 12px; color: #E4E4E7;" id="pareto-window">
+          EXECUTION WINDOW: HR 08 &rarr; HR 12
+        </div>
+      </div>
+      <div class="hero-right">
+        <div class="stat-block">
+          <div class="stat-kicker">CARBON FOOTPRINT</div>
+          <div class="stat-num" id="pareto-co2">-- kg</div>
+          <div class="stat-delta delta-good" id="delta-co2">--% vs Greedy</div>
+        </div>
+        <div class="stat-block">
+          <div class="stat-kicker">COOLING WATER</div>
+          <div class="stat-num" id="pareto-water">-- L</div>
+          <div class="stat-delta delta-good" id="delta-water">--% vs Greedy</div>
+        </div>
+        <div class="stat-block">
+          <div class="stat-kicker">OPEX ELECTRICITY</div>
+          <div class="stat-num" id="pareto-cost">$--</div>
+          <div class="stat-delta" id="pareto-energy">-- kWh Total</div>
+        </div>
+        <div class="stat-block">
+          <div class="stat-kicker">COMPOSITE SCORE</div>
+          <div class="stat-num" id="pareto-score">--</div>
+          <div class="stat-delta delta-good" id="pareto-sla">SLA MET</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ML PREDICT-THEN-OPTIMIZE REGRET BANNER -->
+    <div id="ml-audit-banner" style="display: none; border: var(--border-heavy); background: var(--bg-paper); padding: 14px 18px; font-family: var(--font-mono); font-size: 12px;">
+      <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: var(--border); padding-bottom: 8px; margin-bottom: 10px; font-weight: 700;">
+        <span>ML PREDICT-THEN-OPTIMIZE // DECISION REGRET AUDIT</span>
+        <span id="ml-match-badge" style="padding: 2px 6px; border: 1px solid var(--ink);">--</span>
+      </div>
+      <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px;">
+        <div>
+          <div class="kicker">ML PREDICTED</div>
+          <div id="ml-pred-summary" style="font-weight: 700;">--</div>
+        </div>
+        <div>
+          <div class="kicker">REALIZED (ACTUAL)</div>
+          <div id="ml-real-summary" style="font-weight: 700;">--</div>
+        </div>
+        <div>
+          <div class="kicker">ORACLE OPTIMUM</div>
+          <div id="ml-oracle-summary" style="font-weight: 700;">--</div>
+        </div>
+        <div>
+          <div class="kicker">DECISION REGRET</div>
+          <div id="ml-regret-summary" style="font-weight: 700;">--</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 4-POLICY COMPARISON TABLE -->
+    <div>
+      <div class="kicker" style="margin-bottom: 8px;">COMPARATIVE POLICY MATRIX (SINGLE WORKLOAD)</div>
+      <table class="swiss-table">
+        <thead>
+          <tr>
+            <th>POLICY ENGINE</th>
+            <th>TARGET REGION</th>
+            <th>START &rarr; END</th>
+            <th>ENERGY (kWh)</th>
+            <th>CARBON (kg CO2)</th>
+            <th>WATER (Liters)</th>
+            <th>COST (USD)</th>
+            <th>PARETO SCORE</th>
+          </tr>
+        </thead>
+        <tbody id="policy-table-body">
+          <!-- Populated by JS -->
+        </tbody>
+      </table>
+    </div>
+
+    <!-- VISUAL TRADE-OFF BARS -->
+    <div class="bars-grid">
+      <div class="bar-card">
+        <div class="panel-title"><span>CARBON EMISSIONS BY POLICY (kg CO2eq)</span></div>
+        <div id="carbon-bars"></div>
+      </div>
+      <div class="bar-card">
+        <div class="panel-title"><span>EVAPORATIVE COOLING WATER BY POLICY (Liters)</span></div>
+        <div id="water-bars"></div>
+      </div>
+    </div>
+
+    <!-- BATCH QUEUE BENCHMARK SECTION -->
+    <div id="batch-section" style="display: none;">
+      <div class="kicker" style="margin-bottom: 8px; color: var(--swiss-red);">
+        CLUSTER CAPACITY QUEUE SIMULATION (500 kW / REGION CAP)
+      </div>
+      <table class="swiss-table">
+        <thead>
+          <tr>
+            <th>POLICY</th>
+            <th>SLA MET (%)</th>
+            <th>TOTAL CO2 (kg)</th>
+            <th>TOTAL WATER (L)</th>
+            <th>TOTAL COST ($)</th>
+            <th>REGIONAL JOB ALLOCATION</th>
+          </tr>
+        </thead>
+        <tbody id="batch-table-body"></tbody>
+      </table>
+    </div>
+  </main>
+  </div>
   </div>
 
   <script>
@@ -939,6 +975,13 @@
         clockDebounceTimer = setTimeout(runSync, 120);
       }
     }
+    function syncSchedulerMode() {
+      const mode = document.getElementById("scheduler-mode").value;
+      const badge = document.getElementById("mode-badge");
+      badge.textContent = mode === "ml_forecast" ? "ML ACTIVE" : "ORACLE";
+      badge.style.color = mode === "ml_forecast" ? "var(--eco-green)" : "var(--ink-muted)";
+      evaluateSingleJob();
+    }
 
     function syncWeights() {
       document.getElementById("val-w-carbon").textContent = parseFloat(document.getElementById("w-carbon").value).toFixed(2);
@@ -978,8 +1021,9 @@
       const wWater = parseFloat(document.getElementById("w-water").value);
       const wCost = parseFloat(document.getElementById("w-cost").value);
       const { offset, region: hwRegion } = getHeatwaveParams();
+      const mode = document.getElementById("scheduler-mode").value || "oracle";
 
-      const url = `/schedule/single?weight_carbon=${wCarbon}&weight_water=${wWater}&weight_cost=${wCost}&temp_offset_c=${offset}&heatwave_region=${hwRegion}`;
+      const url = `/schedule/single?weight_carbon=${wCarbon}&weight_water=${wWater}&weight_cost=${wCost}&temp_offset_c=${offset}&heatwave_region=${hwRegion}&mode=${mode}`;
       try {
         const res = await fetch(url, {
           method: "POST",
@@ -990,7 +1034,8 @@
         if (seq !== evalRequestSeq) return;
 
         if (!res.ok) {
-          alert("SLA Violation: Ensure Deadline Hour >= Arrival Hour + Duration Hours.");
+          const errBody = await res.json().catch(() => ({}));
+          alert(errBody.detail || "SLA Violation: Ensure Deadline Hour >= Arrival Hour + Duration Hours.");
           return;
         }
 
@@ -1025,6 +1070,40 @@
         const waterEl = document.getElementById("delta-water");
         waterEl.textContent = waterDelta.text;
         waterEl.className = waterDelta.cls;
+
+        const auditBanner = document.getElementById("ml-audit-banner");
+        if (data.ml_audit) {
+          const a = data.ml_audit;
+          auditBanner.style.display = "block";
+
+          const matchBadge = document.getElementById("ml-match-badge");
+          if (a.matched_oracle_window) {
+            matchBadge.textContent = "EXACT ORACLE MATCH (0 REGRET)";
+            matchBadge.style.color = "var(--eco-green)";
+            matchBadge.style.borderColor = "var(--eco-green)";
+          } else if (a.matched_oracle_region) {
+            matchBadge.textContent = "SAME REGION / SHIFTED WINDOW";
+            matchBadge.style.color = "var(--warn-amber)";
+            matchBadge.style.borderColor = "var(--warn-amber)";
+          } else {
+            matchBadge.textContent = "DIFFERENT REGION CHOSEN";
+            matchBadge.style.color = "var(--swiss-red)";
+            matchBadge.style.borderColor = "var(--swiss-red)";
+          }
+
+          document.getElementById("ml-pred-summary").textContent =
+            `${a.ml_predicted.total_carbon_kg.toFixed(1)} kg | ${a.ml_predicted.total_water_liters.toFixed(1)} L`;
+          document.getElementById("ml-real-summary").textContent =
+            `${p.total_carbon_kg.toFixed(1)} kg | ${p.total_water_liters.toFixed(1)} L`;
+          document.getElementById("ml-oracle-summary").textContent =
+            `${a.oracle.selected_region.toUpperCase()} HR ${a.oracle.start_hour} (Score ${a.oracle.pareto_score.toFixed(2)})`;
+
+          const regretEl = document.getElementById("ml-regret-summary");
+          regretEl.textContent = `+${a.regret_score.toFixed(2)} (${a.regret_pct.toFixed(2)}%)`;
+          regretEl.style.color = a.regret_score <= 0.01 ? "var(--eco-green)" : "var(--swiss-red)";
+        } else {
+          auditBanner.style.display = "none";
+        }
 
         // Highlight active region card
         activeTargetRegion = p.selected_region;

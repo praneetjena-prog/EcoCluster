@@ -17,13 +17,22 @@ from src.schedulers.pareto import ParetoEcoScheduler
 from src.schemas import HourlyEnvironment, Job, RegionName, ScheduleDecision
 from src.simulator import ClusterSimulator, SimulationMetrics
 
-# Request-scoped heatwave stress-test state: (offset_c, target_region)
+# Request-scoped state: heatwave offset & ML forecast overrides
 _heatwave_ctx: ContextVar[tuple[float, str]] = ContextVar("heatwave_ctx", default=(0.0, "all"))
+_forecast_override_ctx: ContextVar[Optional[dict[tuple[RegionName, int], HourlyEnvironment]]] = ContextVar(
+    "forecast_override_ctx", default=None
+)
 
 if not getattr(EnvironmentalDigitalTwin, "_heatwave_wrapped", False):
     _orig_get_env = EnvironmentalDigitalTwin.get_environment
 
-    def _get_env_with_heatwave(region: RegionName, hour: int) -> HourlyEnvironment:
+    def _get_env_with_contexts(region: RegionName, hour: int) -> HourlyEnvironment:
+        # 1. If running Predict-then-Optimize, serve ML-predicted future hours
+        overrides = _forecast_override_ctx.get()
+        if overrides is not None and (region, hour) in overrides:
+            return overrides[(region, hour)]
+
+        # 2. Otherwise read ground-truth physics + any request-scoped heatwave offset
         env = _orig_get_env(region, hour)
         offset_c, target_region = _heatwave_ctx.get()
         if offset_c > 0.0 and (target_region == "all" or target_region == region.value):
@@ -35,7 +44,7 @@ if not getattr(EnvironmentalDigitalTwin, "_heatwave_wrapped", False):
             env.wue_site = EnvironmentalDigitalTwin.calculate_wue_site(env.wet_bulb_temp_c)
         return env
 
-    EnvironmentalDigitalTwin.get_environment = staticmethod(_get_env_with_heatwave)
+    EnvironmentalDigitalTwin.get_environment = staticmethod(_get_env_with_contexts)
     EnvironmentalDigitalTwin._heatwave_wrapped = True
 
 
@@ -46,6 +55,15 @@ def apply_heatwave_offset(temp_offset_c: float, heatwave_region: str = "all"):
         yield
     finally:
         _heatwave_ctx.reset(token)
+
+
+@contextmanager
+def apply_ml_forecast_overrides(overrides: dict[tuple[RegionName, int], HourlyEnvironment]):
+    token = _forecast_override_ctx.set(overrides)
+    try:
+        yield
+    finally:
+        _forecast_override_ctx.reset(token)
 
 
 def _compute_pareto_score(
@@ -63,27 +81,52 @@ def _compute_pareto_score(
     )
 
 
+def _build_ml_forecast_map(
+    forecaster: EcoForecaster,
+    origin_hour: int,
+    deadline_hour: int,
+) -> dict[tuple[RegionName, int], HourlyEnvironment]:
+    """
+    Forecasts every future hour (origin_hour + 1 .. deadline_hour - 1) across all regions
+    strictly from observations <= origin_hour (zero future leakage).
+    """
+    horizons = list(range(1, max(1, deadline_hour - origin_hour)))
+    if not horizons:
+        return {}
+
+    overrides: dict[tuple[RegionName, int], HourlyEnvironment] = {}
+    for region in RegionName:
+        preds = forecaster.predict_horizons(region, origin_hour, horizons)
+        for future_hour, fc in preds.items():
+            # Preserve static regional metadata (tariffs, WSI) and replace dynamic physics with ML predictions
+            fc_env = EnvironmentalDigitalTwin.get_environment(region, future_hour).model_copy(deep=True)
+            fc_env.wet_bulb_temp_c = fc["predicted_wet_bulb_temp_c"]
+            fc_env.carbon_intensity_g_kwh = fc["predicted_carbon_intensity_g_kwh"]
+            fc_env.pue = fc["predicted_pue"]
+            fc_env.wue_site = fc["predicted_wue_site"]
+            overrides[(region, future_hour)] = fc_env
+    return overrides
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Startup: initialize SQLite ledger and load ML forecaster once into RAM
     init_db()
     try:
         app.state.forecaster = EcoForecaster()
-        print("EcoCluster ML Forecaster loaded successfully.")
+        print("EcoCluster Multi-Horizon ML Forecaster loaded successfully.")
     except FileNotFoundError as exc:
         app.state.forecaster = None
-        print(f"WARNING: {exc} (/telemetry/forecast disabled until trained)")
+        print(f"WARNING: {exc} (ML endpoints disabled until trained)")
 
     yield
 
-    # Shutdown: release in-memory model reference
     app.state.forecaster = None
 
 
 app = FastAPI(
     title="EcoCluster Telemetry & Pareto Engine",
     description="Carbon- and water-aware trace scheduling engine for geo-distributed clusters",
-    version="1.1.0",
+    version="1.2.0",
     lifespan=lifespan,
 )
 
@@ -175,10 +218,11 @@ def get_ml_forecast(
     request: Request,
     region: RegionName = Query(..., description="Target data center region"),
     hour: int = Query(0, ge=0, le=8760, description="Current simulated hour"),
+    horizon: int = Query(6, ge=1, le=24, description="Forecast lead time in hours (1-24)"),
     temp_offset_c: float = Query(0.0, ge=0.0, le=25.0, description="Optional heatwave offset (°C)"),
     heatwave_region: str = Query("all", description="Region affected by heatwave offset"),
 ):
-    """Predicts +6h wet-bulb temperature, grid carbon intensity, PUE, and WUE using HistGradientBoosting."""
+    """Predicts +k hours wet-bulb temperature, grid carbon intensity, PUE, and WUE via ML."""
     forecaster: Optional[EcoForecaster] = getattr(request.app.state, "forecaster", None)
     if forecaster is None:
         raise HTTPException(
@@ -187,19 +231,25 @@ def get_ml_forecast(
         )
 
     with apply_heatwave_offset(temp_offset_c, heatwave_region):
-        return forecaster.predict_ahead(region, hour)
+        return forecaster.predict_ahead(region, hour, horizon=horizon)
 
 
 @app.post("/schedule/single")
 def schedule_single_job(
+    request: Request,
     job: Job,
     weight_carbon: float = Query(1.5, ge=0.0, le=10.0),
     weight_water: float = Query(0.05, ge=0.0, le=2.0),
     weight_cost: float = Query(0.20, ge=0.0, le=5.0),
     temp_offset_c: float = Query(0.0, ge=0.0, le=25.0),
     heatwave_region: str = Query("all"),
+    mode: str = Query("oracle", pattern="^(oracle|ml_forecast)$"),
 ):
-    """Evaluates all 4 policies side-by-side for a single job with live Pareto weights and heatwave offset."""
+    """
+    Evaluates all 4 policies side-by-side for a single job.
+    In `ml_forecast` mode, schedules blind using multi-horizon ML predictions
+    and audits realized Decision Regret against the ground-truth Oracle.
+    """
     with apply_heatwave_offset(temp_offset_c, heatwave_region):
         custom_pareto = ParetoEcoScheduler(
             weight_carbon=weight_carbon,
@@ -207,15 +257,16 @@ def schedule_single_job(
             weight_cost=weight_cost,
         )
 
-        candidates = get_all_valid_windows(job)
-        if not candidates:
+        # 1. Ground-truth Oracle evaluation
+        oracle_candidates = get_all_valid_windows(job)
+        if not oracle_candidates:
             raise HTTPException(status_code=422, detail="No valid window found that meets SLA deadline")
 
-        for c in candidates:
+        for c in oracle_candidates:
             c.pareto_score = _compute_pareto_score(c, weight_carbon, weight_water, weight_cost)
 
-        frontier = custom_pareto.find_pareto_frontier(candidates)
-        pareto_choice = min(frontier, key=lambda d: d.pareto_score)
+        oracle_frontier = custom_pareto.find_pareto_frontier(oracle_candidates)
+        oracle_choice = min(oracle_frontier, key=lambda d: d.pareto_score)
 
         baselines = {
             "greedy": BaselineSchedulers.greedy(job),
@@ -226,13 +277,65 @@ def schedule_single_job(
             if b is not None:
                 b.pareto_score = _compute_pareto_score(b, weight_carbon, weight_water, weight_cost)
 
-        log_decision(pareto_choice, policy="pareto")
+        selected_pareto = oracle_choice
+        frontier_count = len(oracle_frontier)
+        ml_audit = None
+
+        # 2. Optional Predict-then-Optimize ML Scheduling + Decision Regret Audit
+        if mode == "ml_forecast":
+            forecaster: Optional[EcoForecaster] = getattr(request.app.state, "forecaster", None)
+            if forecaster is None:
+                raise HTTPException(
+                    status_code=503,
+                    detail="ML forecaster not loaded. Run `python scripts/train_forecaster.py` first.",
+                )
+
+            forecast_overrides = _build_ml_forecast_map(
+                forecaster, job.arrival_time_hr, job.deadline_hrs
+            )
+
+            with apply_ml_forecast_overrides(forecast_overrides):
+                ml_candidates = get_all_valid_windows(job)
+                for c in ml_candidates:
+                    c.pareto_score = _compute_pareto_score(c, weight_carbon, weight_water, weight_cost)
+                ml_frontier = custom_pareto.find_pareto_frontier(ml_candidates)
+                ml_predicted_choice = min(ml_frontier, key=lambda d: d.pareto_score)
+
+            # Evaluate the ML-committed (region, start_hour) against ground-truth physics
+            oracle_lookup = {(c.selected_region, c.start_hour): c for c in oracle_candidates}
+            ml_realized = oracle_lookup[(ml_predicted_choice.selected_region, ml_predicted_choice.start_hour)]
+
+            regret_score = round(ml_realized.pareto_score - oracle_choice.pareto_score, 2)
+            regret_pct = (
+                round((regret_score / oracle_choice.pareto_score) * 100.0, 2)
+                if oracle_choice.pareto_score > 0
+                else 0.0
+            )
+
+            selected_pareto = ml_realized
+            frontier_count = len(ml_frontier)
+            ml_audit = {
+                "mode": "ml_forecast",
+                "ml_predicted": ml_predicted_choice,
+                "oracle": oracle_choice,
+                "regret_score": regret_score,
+                "regret_pct": regret_pct,
+                "matched_oracle_region": ml_realized.selected_region == oracle_choice.selected_region,
+                "matched_oracle_window": (
+                    ml_realized.selected_region == oracle_choice.selected_region
+                    and ml_realized.start_hour == oracle_choice.start_hour
+                ),
+            }
+
+        log_decision(selected_pareto, policy="pareto_ml" if mode == "ml_forecast" else "pareto")
 
         return {
             **baselines,
-            "pareto": pareto_choice,
-            "frontier_count": len(frontier),
-            "total_windows": len(candidates),
+            "pareto": selected_pareto,
+            "frontier_count": frontier_count,
+            "total_windows": len(oracle_candidates),
+            "mode": mode,
+            "ml_audit": ml_audit,
         }
 
 
