@@ -26,3 +26,5 @@ Thumbs.db
 
 
 models/*.joblib
+
+models/*.joblib
