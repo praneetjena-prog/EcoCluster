@@ -339,6 +339,75 @@ def schedule_single_job(
         }
 
 
+@app.post("/schedule/candidates")
+def get_schedule_candidates(
+    request: Request,
+    job: Job,
+    weight_carbon: float = Query(1.5, ge=0.0, le=10.0),
+    weight_water: float = Query(0.05, ge=0.0, le=2.0),
+    weight_cost: float = Query(0.20, ge=0.0, le=5.0),
+    temp_offset_c: float = Query(0.0, ge=0.0, le=25.0),
+    heatwave_region: str = Query("all"),
+    mode: str = Query("oracle", pattern="^(oracle|ml_forecast)$"),
+):
+    """Returns all valid SLA candidate windows tagged by Pareto frontier status for 3D visualization."""
+    with apply_heatwave_offset(temp_offset_c, heatwave_region):
+        custom_pareto = ParetoEcoScheduler(
+            weight_carbon=weight_carbon,
+            weight_water=weight_water,
+            weight_cost=weight_cost,
+        )
+
+        if mode == "ml_forecast":
+            forecaster: Optional[EcoForecaster] = getattr(request.app.state, "forecaster", None)
+            if forecaster is None:
+                raise HTTPException(
+                    status_code=503,
+                    detail="ML forecaster not loaded. Run `python scripts/train_forecaster.py` first.",
+                )
+            overrides = _build_ml_forecast_map(forecaster, job.arrival_time_hr, job.deadline_hrs)
+            with apply_ml_forecast_overrides(overrides):
+                candidates = get_all_valid_windows(job)
+        else:
+            candidates = get_all_valid_windows(job)
+
+        if not candidates:
+            raise HTTPException(status_code=422, detail="No valid window found that meets SLA deadline")
+
+        for c in candidates:
+            c.pareto_score = _compute_pareto_score(c, weight_carbon, weight_water, weight_cost)
+
+        frontier = custom_pareto.find_pareto_frontier(candidates)
+        selected = min(frontier, key=lambda d: d.pareto_score)
+
+        frontier_keys = {(f.selected_region, f.start_hour) for f in frontier}
+        selected_key = (selected.selected_region, selected.start_hour)
+
+        points = []
+        for c in candidates:
+            key = (c.selected_region, c.start_hour)
+            points.append({
+                "region": c.selected_region.value,
+                "start_hour": c.start_hour,
+                "finish_hour": c.finish_hour,
+                "total_energy_kwh": c.total_energy_kwh,
+                "total_carbon_kg": c.total_carbon_kg,
+                "total_water_liters": c.total_water_liters,
+                "total_cost_usd": c.total_cost_usd,
+                "pareto_score": c.pareto_score,
+                "is_frontier": key in frontier_keys,
+                "is_selected": key == selected_key,
+            })
+
+        return {
+            "mode": mode,
+            "total_windows": len(points),
+            "frontier_count": len(frontier),
+            "selected": selected,
+            "candidates": points,
+        }
+
+
 @app.post("/simulate/batch", response_model=List[SimulationMetrics])
 def simulate_batch(request: BenchmarkRequest):
     """Runs a multi-job comparative trace simulation across all 4 policies under capacity caps."""
