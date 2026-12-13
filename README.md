@@ -22,8 +22,8 @@ By modeling ambient wet-bulb temperatures ($T_{wb}$), dynamic $PUE$, non-linear 
 - **Pareto-Optimal Engine**: Filters non-dominated execution candidates across $CO_2$, water, cost, and latency dimensions.
 - **ML Predict-Then-Optimize & Regret Audit**: Multi-horizon ML forecaster (`HistGradientBoostingRegressor` / `Ridge` via `scikit-learn`) predicting +1h to +24h wet-bulb temperature and grid carbon intensity, paired with a Decision Regret Audit comparing ML-predicted, realized, and ground-truth Oracle schedules.
 - **Interactive Web Consoles**:
-  - **Telemetry & Pareto Console (`/dashboard`)**: Live diurnal clock, heatwave stress-test controls, Oracle vs. ML Forecast mode toggle, Decision Regret Audit banner, and 25-job cluster queue simulation.
-  - **3D Pareto Surface Explorer (`/explorer`)**: Interactive Three.js 3D visualization of trade-off surfaces and weight sensitivities.
+  - **Telemetry & Pareto Console (`/dashboard`)**: Live diurnal clock, heatwave stress-test controls, Oracle vs. ML Forecast mode toggle, Decision Regret Audit banner, and 25-job cluster queue simulation (including live `PARETO_ML` comparison).
+  - **3D Pareto Surface Explorer (`/explorer`)**: Self-hosted Three.js (`/static/vendor/`) 3D visualization of all valid SLA windows, Pareto frontier curve, vertical drop-lines, and weight sensitivities.
 - **Trace Ingestion & Audit Persistence**: Normalizes cluster workloads (e.g., Alibaba PAI / Google cluster traces) into compressed Parquet/CSV datasets and logs scheduling decisions to SQLite (`data/audit.db`).
 - **Production-Ready API & Containerization**: FastAPI backend with Swagger UI, Docker support, and GitHub Actions CI.
 
@@ -163,10 +163,12 @@ Key API endpoints:
 - `GET /telemetry/environment`: Query hourly weather, wet-bulb temp ($T_{wb}$), dynamic $PUE$, $WUE_{\text{site}}$, and carbon intensity (supports `temp_offset_c` and `heatwave_region`).
 - `GET /telemetry/forecast`: Predict +1h to +24h regional $T_{wb}$, carbon intensity, $PUE$, and $WUE_{\text{site}}$ via the trained ML forecaster.
 - `POST /schedule/single`: Evaluate all 4 policies with custom Pareto weights, heatwave offsets, and `mode` (`oracle` or `ml_forecast` with Decision Regret Audit).
-- `POST /simulate/batch`: Run comparative trace simulations across policies with regional capacity constraints.
+- `POST /schedule/candidates`: Return all valid SLA candidate windows tagged with `is_frontier` and `is_selected` for 3D Pareto visualization.
+- `POST /simulate/batch`: Run comparative trace simulations across `greedy`, `carbon_only`, `water_only`, `pareto`, and (when the forecaster is loaded) `pareto_ml` with forecast caching and regional capacity constraints.
 - `GET /reports/audit`: Retrieve persisted scheduling decisions from the SQLite audit log.
 
 ### 6. Run with Docker
+The `Dockerfile` trains `models/forecaster.joblib` during the image build (ensuring matching `scikit-learn` versions) and respects platform-injected `$PORT` (default `8000`) for Render, Railway, or Cloud Run:
 ```powershell
 docker build -t ecocluster .
 docker run -p 8000:8000 ecocluster
@@ -209,6 +211,7 @@ eco-cluster-scheduler/
 │   │   ├── baseline.py             # Greedy, Carbon-Only, and Water-Only schedulers
 │   │   └── pareto.py               # Multi-objective Pareto scheduler
 │   ├── static/
+│   │   ├── vendor/                 # Self-hosted Three.js & OrbitControls modules
 │   │   ├── explorer.html           # 3D Pareto Surface & Trade-off Explorer UI
 │   │   └── index.html              # Telemetry & Pareto Console UI (/dashboard)
 │   ├── api.py                      # FastAPI service, ML predict-then-optimize & UI routes
@@ -218,12 +221,15 @@ eco-cluster-scheduler/
 │   ├── schemas.py                  # Pydantic data contracts
 │   └── simulator.py                # Discrete-event capacity-constrained simulator
 ├── tests/
+│   ├── test_ml_forecaster.py       # ML forecaster, domain isolation & regret tests
 │   ├── test_scheduler.py           # Core scheduler & Pareto unit tests
 │   └── test_temperature_response.py # Thermodynamic & heatwave response tests
-├── Dockerfile                      # Container image definition
+├── .dockerignore                   # Docker build context exclusions
+├── Dockerfile                      # Container image definition (trains ML model at build)
 ├── LICENSE                         # Apache License 2.0
 ├── pyproject.toml                  # Pytest configuration
-└── requirements.txt                # Locked Python dependencies
+├── requirements.txt                # Locked Python dependencies
+└── SECURITY.md                     # Vulnerability disclosure & security notes
 ```
 
 ---
