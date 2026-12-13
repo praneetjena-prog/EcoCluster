@@ -1,9 +1,10 @@
 from collections import defaultdict
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional
 from pydantic import BaseModel, Field
 
-from src.schemas import Job, ScheduleDecision, RegionName
-from src.schedulers.baseline import BaselineSchedulers, evaluate_window, get_all_valid_windows
+from src.env_twin import REGIONS
+from src.schemas import Job, RegionName, ScheduleDecision
+from src.schedulers.baseline import get_all_valid_windows
 from src.schedulers.pareto import ParetoEcoScheduler
 
 
@@ -24,16 +25,30 @@ class SimulationMetrics(BaseModel):
 class ClusterSimulator:
     """
     Discrete-event trace simulator enforcing regional capacity constraints
-    and evaluating ecological scheduling policies.
+    and evaluating ecological scheduling policies (including ML-guided Pareto).
     """
 
     def __init__(
         self,
         regional_capacity_kw: float = 1000.0,  # Max concurrent power capacity per region
         pareto_scheduler: Optional[ParetoEcoScheduler] = None,
+        ml_candidates_fn: Optional[Callable[[Job], List[ScheduleDecision]]] = None,
     ):
         self.capacity_per_region = regional_capacity_kw
         self.pareto = pareto_scheduler or ParetoEcoScheduler()
+        self.ml_candidates_fn = ml_candidates_fn
+
+    def _score_candidate(self, decision: ScheduleDecision) -> float:
+        w_carbon = getattr(self.pareto, "weight_carbon", getattr(self.pareto, "w_carbon", 1.5))
+        w_water = getattr(self.pareto, "weight_water", getattr(self.pareto, "w_water", 0.05))
+        w_cost = getattr(self.pareto, "weight_cost", getattr(self.pareto, "w_cost", 0.20))
+        wsi = REGIONS[decision.selected_region].water_stress
+        return round(
+            (decision.total_carbon_kg * w_carbon)
+            + (decision.total_water_liters * wsi * w_water)
+            + (decision.total_cost_usd * w_cost),
+            2,
+        )
 
     def _check_capacity(
         self,
@@ -72,17 +87,18 @@ class ClusterSimulator:
         if not candidates:
             return None
 
-        # Filter candidates by available hardware capacity
+        # Filter ground-truth candidates by available hardware capacity
         available_candidates = [
             c for c in candidates
-            if self._check_capacity(c.selected_region, c.start_hour, job.duration_hrs, job.energy_per_hr_kwh, usage_grid)
+            if self._check_capacity(
+                c.selected_region, c.start_hour, job.duration_hrs, job.energy_per_hr_kwh, usage_grid
+            )
         ]
 
         if not available_candidates:
             return None
 
         if policy == "greedy":
-            # Earliest start hour in local region (Mumbai fallback)
             local_cand = [c for c in available_candidates if c.selected_region == RegionName.MUMBAI]
             return min(local_cand or available_candidates, key=lambda c: c.start_hour)
 
@@ -93,14 +109,41 @@ class ClusterSimulator:
             return min(available_candidates, key=lambda c: c.total_water_liters)
 
         elif policy == "pareto":
+            for c in available_candidates:
+                c.pareto_score = self._score_candidate(c)
             frontier = self.pareto.find_pareto_frontier(available_candidates)
             return min(frontier, key=lambda c: c.pareto_score)
+
+        elif policy == "pareto_ml":
+            if self.ml_candidates_fn is None:
+                raise RuntimeError("pareto_ml policy requires an ml_candidates_fn callback.")
+
+            # Map capacity-valid ground-truth windows so we bill realized physics after ML picks blind
+            realized_by_key = {(c.selected_region, c.start_hour): c for c in available_candidates}
+
+            ml_candidates = self.ml_candidates_fn(job)
+            available_ml = [
+                c for c in ml_candidates
+                if (c.selected_region, c.start_hour) in realized_by_key
+            ]
+            if not available_ml:
+                return None
+
+            for c in available_ml:
+                c.pareto_score = self._score_candidate(c)
+
+            ml_frontier = self.pareto.find_pareto_frontier(available_ml)
+            ml_choice = min(ml_frontier, key=lambda c: c.pareto_score)
+
+            # Return the actual realized decision for that ML-selected (region, start_hour)
+            realized = realized_by_key[(ml_choice.selected_region, ml_choice.start_hour)]
+            realized.pareto_score = self._score_candidate(realized)
+            return realized
 
         raise ValueError(f"Unknown policy: {policy}")
 
     def run_simulation(self, jobs: List[Job], policy: str = "pareto") -> SimulationMetrics:
         """Executes a trace-driven simulation for a batch of jobs under a designated policy."""
-        # Timeline tracking: usage_grid[region][hour] = current kW load
         usage_grid: Dict[RegionName, Dict[int, float]] = {
             r: defaultdict(float) for r in RegionName
         }
@@ -109,7 +152,6 @@ class ClusterSimulator:
         sla_violations = 0
         distribution: Dict[str, int] = defaultdict(int)
 
-        # Sort arrivals chronologically
         sorted_jobs = sorted(jobs, key=lambda j: j.arrival_time_hr)
 
         for job in sorted_jobs:

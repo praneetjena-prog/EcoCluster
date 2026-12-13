@@ -409,8 +409,21 @@ def get_schedule_candidates(
 
 
 @app.post("/simulate/batch", response_model=List[SimulationMetrics])
-def simulate_batch(request: BenchmarkRequest):
-    """Runs a multi-job comparative trace simulation across all 4 policies under capacity caps."""
+def simulate_batch(http_request: Request, request: BenchmarkRequest):
+    """Runs a multi-job comparative trace simulation across policies under capacity caps."""
+    forecaster: Optional[EcoForecaster] = getattr(http_request.app.state, "forecaster", None)
+    forecast_cache: dict[tuple[int, int], dict[tuple[RegionName, int], HourlyEnvironment]] = {}
+
+    def ml_candidates_for_job(job: Job) -> List[ScheduleDecision]:
+        assert forecaster is not None
+        cache_key = (job.arrival_time_hr, job.deadline_hrs)
+        if cache_key not in forecast_cache:
+            forecast_cache[cache_key] = _build_ml_forecast_map(
+                forecaster, job.arrival_time_hr, job.deadline_hrs
+            )
+        with apply_ml_forecast_overrides(forecast_cache[cache_key]):
+            return get_all_valid_windows(job)
+
     with apply_heatwave_offset(request.temp_offset_c, request.heatwave_region):
         custom_pareto = ParetoEcoScheduler(
             weight_carbon=request.weight_carbon,
@@ -420,8 +433,11 @@ def simulate_batch(request: BenchmarkRequest):
         sim = ClusterSimulator(
             regional_capacity_kw=request.regional_capacity_kw or 500.0,
             pareto_scheduler=custom_pareto,
+            ml_candidates_fn=ml_candidates_for_job if forecaster is not None else None,
         )
         policies = ["greedy", "carbon_only", "water_only", "pareto"]
+        if forecaster is not None:
+            policies.append("pareto_ml")
         return [sim.run_simulation(request.jobs, policy=p) for p in policies]
 
 

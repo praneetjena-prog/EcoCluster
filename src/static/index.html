@@ -1213,16 +1213,22 @@
         const results = await res.json();
 
         document.getElementById("batch-section").style.display = "block";
-        document.getElementById("batch-table-body").innerHTML = results.map(r => `
-      <tr class="${r.policy_name === 'pareto' ? 'row-pareto' : ''}">
-        <td>${r.policy_name.toUpperCase()}</td>
-        <td>${r.sla_success_rate_pct.toFixed(1)}%</td>
-        <td>${r.total_carbon_kg.toFixed(1)}</td>
-        <td>${r.total_water_liters.toFixed(1)}</td>
-        <td>$${r.total_cost_usd.toFixed(2)}</td>
-        <td>${JSON.stringify(r.regional_job_distribution)}</td>
-      </tr>
-    `).join("");
+        document.getElementById("batch-table-body").innerHTML = results.map(r => {
+          const isOracle = r.policy_name === "pareto";
+          const isMl = r.policy_name === "pareto_ml";
+          const rowStyle = isMl ? 'style="background: #EFF6FF; font-weight: 700;"' : "";
+          const label = isMl ? "PARETO_ML (LIVE ML)" : r.policy_name.toUpperCase();
+          return `
+            <tr class="${isOracle ? 'row-pareto' : ''}" ${rowStyle}>
+              <td>${label}</td>
+              <td>${r.sla_success_rate_pct.toFixed(1)}%</td>
+              <td>${r.total_carbon_kg.toFixed(1)}</td>
+              <td>${r.total_water_liters.toFixed(1)}</td>
+              <td>$${r.total_cost_usd.toFixed(2)}</td>
+              <td>${JSON.stringify(r.regional_job_distribution)}</td>
+            </tr>
+          `;
+        }).join("");
       } catch (err) {
         console.error(err);
         alert("Failed to run batch simulation. Check API server logs.");
